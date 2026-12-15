@@ -1,0 +1,119 @@
+"""Orthographic preview and data plots. Colors refer to edges in energy mode."""
+from functools import lru_cache
+
+import numpy as np
+from PIL import Image, ImageDraw
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.colors import LinearSegmentedColormap
+
+HEAT = LinearSegmentedColormap.from_list("MP", ["#362051", "#902854", "#d74a26", "#f69014", "#ffcb4d"])
+ACCENT = "#b64906"
+INK = "#262734"
+
+
+@lru_cache(maxsize=64)
+def bead(radius):
+    y, x = np.mgrid[-radius:radius+1, -radius:radius+1] / radius
+    rho = x*x+y*y
+    z = np.sqrt(np.clip(1-rho, 0, 1))
+    brightness = np.clip(-.44*x-.62*y+.63*z, 0, 1)
+    rgb = np.array([145, 75, 4]) + brightness[..., None]*[108, 91, 4]
+    rgb += np.exp(-((x+.27)**2+(y+.37)**2)*10)[..., None]*[25, 38, 99]
+    return Image.fromarray(np.dstack((rgb.clip(0, 255), (rho <= 1)*255)).astype("uint8"))
+
+
+def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=False):
+    scale = 2
+    w, h = [int(x*scale) for x in size]
+    image = Image.new("RGB", (w, h), "white")
+    draw = ImageDraw.Draw(image)
+    pos = cage.xyz if result is None else result["xyz"]
+    s, c = np.sin(yaw), np.cos(yaw)
+    t, d = np.sin(pitch), np.cos(pitch)
+    p = pos @ np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ np.array([[1,0,0],[0,d,t],[0,-t,d]])
+    zoom = .435*min(w, h)/np.linalg.norm(pos, axis=1).max()
+    xy = p[:, :2]*zoom + [w/2, h/2]
+    pts = [tuple(row) for row in xy.round().astype(int)]
+    radius = max(4, round((.20 if heat else .31)*zoom))
+    width = max(2, round(.17*zoom))
+    if heat:
+        en = result["energy"]
+        values = (en-en.min()) / max(float(np.ptp(en)), 1e-10)
+        colors = {e:tuple(rgb[:3]) for e, rgb in zip(cage.edges, HEAT(values, bytes=True))}
+    # Draw polygon panels back to front. Repaint the rim and vertices of
+    # each panel to hide back-facing edges without needing a GPU.
+    for face in sorted(cage.faces, key=lambda f: p[f, 2].mean()):
+        z = np.clip(p[face, 2].mean()/np.linalg.norm(p, axis=1).max(), 0, 1)
+        if heat:
+            base = [246, 245, 248]
+        else:
+            base = [255, 202, 128] if len(face) == 5 else [255, 248, 231]
+        color = tuple(int(x*(.87+.13*z)) for x in base)
+        draw.polygon([pts[i] for i in face], fill=color)
+        for i, j in zip(face, face[1:]+face[:1]):
+            col = colors[min(i,j), max(i,j)] if heat else (93, 92, 99)
+            draw.line([pts[i], pts[j]], fill=col, width=width)
+            if not heat:
+                draw.line([pts[i], pts[j]], fill=(187, 184, 181), width=max(1, width*2//3))
+        ball = bead(radius)
+        for i in face:
+            x, y = pts[i]
+            image.paste(ball, (x-radius, y-radius), ball)
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+def diffusion_label(fit):
+    value = fit["D_sigma2_per_tau"]
+    if value is None:
+        reason = "try ≥ 20,000 steps" if fit["status"] == "too short" else fit["status"]
+        return f"D (3D) unavailable  ·  {reason}"
+    return f"D (3D) ≈ {value:.3g} σ²/τ  ·  {fit['status']}"
+
+
+def chart(result, kind, size=(560, 280)):
+    w, h = size
+    fig = Figure(figsize=(w/100, h/100), dpi=100, facecolor="white")
+    canvas = FigureCanvasAgg(fig)
+    top = 36 if kind == "msd" else 15
+    ax = fig.add_axes([58/w, 43/h, 1-78/w, 1-(43+top)/h])
+    if kind == "msd":
+        x, y = result["lag"], result["msd"]
+        fit = result["summary"]["diffusion_3d"]
+        fig.text(.5, 1-13/h, diffusion_label(fit), ha="center", va="center",
+                 fontsize=9, weight="bold", color=ACCENT)
+        ax.plot(x, y, lw=2, color="#e57707")
+        ax.fill_between(x, y, alpha=.12, color="#ff9d00")
+        if fit["D_sigma2_per_tau"] is not None:
+            window = np.array([fit["start_tau"], fit["end_tau"]])
+            ax.axvspan(*window, color=INK, alpha=.06)
+            ax.plot(window, fit["slope"]*window + fit["intercept_sigma2"],
+                    color=INK, lw=1.65, linestyle="--")
+        ax.set(xlabel="Lag time (τ)", ylabel="MSD (σ²)", xlim=(0, x[-1]))
+    else:
+        vals = result["energy"]
+        _, bins, bars = ax.hist(vals, bins=min(18, int(np.sqrt(len(vals)))+2), rwidth=.9)
+        for patch, val in zip(bars, (bins[:-1]+bins[1:])/2):
+            patch.set_facecolor(HEAT((val-vals.min())/max(float(np.ptp(vals)), 1e-10)))
+        ax.set(xlabel="Mean energy (ε)", ylabel="Bonds")
+        ax.yaxis.get_major_locator().set_params(integer=True)
+    ax.set_ylim(bottom=0)
+    ax.set_axisbelow(True)
+    ax.grid(axis="y", color="#e1e9ed")
+    ax.tick_params(length=0, pad=4, labelsize=8, colors="#456077")
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    for label in (ax.xaxis.label, ax.yaxis.label):
+        label.set_color("#40576b")
+        label.set_size(9)
+    canvas.draw()
+    return Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()).convert("RGB")
+
+
+def save_images(folder, cage, result=None):
+    if result is None:
+        particle(cage, size=(900, 820)).save(folder / "particle.png")
+    else:
+        particle(cage, result, size=(900, 820), heat=True).save(folder / "energy_map.png")
+        for kind in ("msd", "histogram"):
+            chart(result, kind, (760, 340)).save(folder / f"{kind}.png")

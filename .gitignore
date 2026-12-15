@@ -1,0 +1,13 @@
+# Local simulations, large trajectories and machine-specific state
+/runs/
+*.lammpstrj
+*.dump
+log.lammps
+screen.txt
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.pytest_cache/
+.DS_Store
+Thumbs.db
