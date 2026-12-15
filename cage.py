@@ -11,8 +11,43 @@ from scipy.spatial.distance import pdist, squareform
 
 from spiral import triangulate
 
-CATALOG = {int(k): v for k, v in json.loads(
-    Path(__file__).with_name("spirals.json").read_text()).items()}
+
+def load_catalogue():
+    """Keep v0.3 IDs stable and index the new face spirals by verified group."""
+    original = json.loads(Path(__file__).with_name("spirals.json").read_text())
+    index = json.loads(Path(__file__).with_name("symmetries.json").read_text())
+    catalogue, previews = {}, {}
+    for key, records in index.items():
+        n = int(key)
+        catalogue[n], previews[n] = [], {}
+        for i, (code, group, pairs, psi, asph) in enumerate(records, 1):
+            spiral = original[key][code-1] if isinstance(code, int) else code
+            catalogue[n].append(spiral)
+            previews[n][i] = dict(point_group=group, pentagon_pairs=pairs,
+                                  initial=dict(mesh_sphericity=psi, asphericity=asph))
+    return catalogue, previews
+
+
+CATALOG, PREVIEWS = load_catalogue()
+
+# Order the buttons by the size of the full group, then by family.
+GROUPS = ("Ih", "I", "Th", "Td", "D6h", "D6d", "D5h", "D5d", "T", "D6",
+          "D3h", "D3d", "D5", "D2h", "D2d", "D3", "C3h", "C3v", "S6",
+          "D2", "C2h", "C2v", "S4", "C3", "C2", "Cs", "Ci", "C1")
+
+
+def representatives(n):
+    rows = PREVIEWS[n]
+    best = {}
+    for i in sorted(rows, key=lambda i: (rows[i]["pentagon_pairs"],
+                                         -rows[i]["initial"]["mesh_sphericity"])):
+        best.setdefault(rows[i]["point_group"], i)
+    return {g: best[g] for g in GROUPS if g in best}
+
+
+def default_variant(n):
+    reps = representatives(n)
+    return reps.get("Ih", reps.get("I", 1))
 
 
 @dataclass
@@ -77,12 +112,37 @@ def topology(n, pent):
 
 
 def embed(graph, faces):
-    # Three lowest nonconstant graph modes. Regular polygon chords remove
-    # local metric distortion without putting angle terms in the MD model.
+    """Regularize a spectral preview, accounting for long tubular cages."""
     n = len(graph)
-    _, vectors = np.linalg.eigh(3*np.eye(n) - nx.to_numpy_array(graph, range(n)))
-    xyz = vectors[:, 1:4].copy()
-    xyz /= np.linalg.norm(xyz, axis=1)[:, None]
+    eigen, vectors = np.linalg.eigh(3*np.eye(n) - nx.to_numpy_array(graph, range(n)))
+    # On a tube the second mode can be another longitudinal harmonic.
+    # Try transverse pairs in increasing spectral order. Reject collapsed
+    # or folded projections before optimizing the polygon chords.
+    a = np.concatenate(faces)
+    b = np.concatenate([f[1:]+f[:1] for f in faces])
+    c = np.concatenate([f[2:]+f[:2] for f in faces])
+    for j in range(2, min(n-1, 13)):
+        xyz = vectors[:, [1, j, j+1]]
+        lengths = np.linalg.norm(xyz, axis=1)
+        if lengths.min() < 1e-10:
+            continue
+        xyz = xyz/lengths[:, None]
+        if j != 2:
+            xyz[:, 0] *= np.sqrt(eigen[j]/eigen[1])
+        turn = np.einsum("ij,ij->i", np.cross(xyz[a], xyz[b]), xyz[c])
+        if np.max(abs(turn)) < 1e-10:
+            continue
+        if j != 2 and min(np.sum(turn > 1e-10), np.sum(turn < -1e-10)) > n//4:
+            continue
+        try:
+            return regularize(graph, faces, xyz)
+        except ValueError:
+            continue
+    raise ValueError("Unsafe starting distances. Choose another isomer.")
+
+
+def regularize(graph, faces, xyz):
+    n = len(graph)
     bond = 1.39
     radius = bond * np.sqrt(n * 3*np.sqrt(3) / (16*np.pi))
     xyz *= radius
@@ -101,7 +161,7 @@ def embed(graph, faces):
         vec = p[a]-p[b]
         d = np.linalg.norm(vec, axis=1)
         e = d-target
-        forces = vec * (e*weights/d)[:, None]
+        forces = vec * (e*weights/np.maximum(d, 1e-14))[:, None]
         grad = np.column_stack([np.bincount(a, w, n)-np.bincount(b, w, n)
                                 for w in forces.T])
         return 0.5*np.dot(weights, e*e), grad.ravel()

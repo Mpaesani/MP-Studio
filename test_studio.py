@@ -10,12 +10,17 @@ from zipfile import ZipFile
 import networkx as nx
 import numpy as np
 
-from cage import CATALOG, build, topology
+from cage import CATALOG, GROUPS, PREVIEWS, build, default_variant, representatives, topology
 from engine import export, simulate, msd, executable, diffusion_3d
 from properties import Mesh, automorphisms, properties
 
 
 class Tests(unittest.TestCase):
+    def test_small_census(self):
+        from audit_groups import census
+        for n in (20, 24, 26, 28, 30, 32, 34, 36):
+            self.assertEqual(set(census(n)), set(representatives(n)))
+
     def test_sizes(self):
         self.assertEqual(set(CATALOG), {20, *range(24, 241, 2)})
         for n in (16, 21, 22, 242):
@@ -25,7 +30,7 @@ class Tests(unittest.TestCase):
             topology(52, [1]*12)
 
     def test_catalog(self):
-        sizes = CATALOG if os.getenv("MP_FULL") else (20, 24, 36, 52, 60, 180, 240)
+        sizes = CATALOG if os.getenv("MP_FULL") else (20, 24, 36, 52, 60, 140, 180, 240)
         for n in sizes:
             for i, pent in enumerate(CATALOG[n], 1):
                 with self.subTest(n=n, variant=i):
@@ -35,9 +40,31 @@ class Tests(unittest.TestCase):
                     self.assertTrue(np.all(np.isfinite(cage.xyz)))
                     self.assertEqual(cage.spiral, pent)
                     props = properties(cage)
+                    record = PREVIEWS[n][i]
+                    self.assertEqual(props["point_group"], record["point_group"])
+                    self.assertEqual(cage.contacts, record["pentagon_pairs"])
+                    for key, value in record["initial"].items():
+                        self.assertAlmostEqual(props["initial"][key], value, delta=.0001)
                     self.assertTrue(0 < props["initial"]["mesh_sphericity"] <= 1)
                     self.assertEqual(props["isolated_pentagon_rule"], cage.contacts == 0)
                     self.assertIn(props["group_order"], (1, 2, 3, 4, 6, 8, 10, 12, 20, 24, 60, 120))
+
+    def test_coverage(self):
+        groups = {n: representatives(n) for n in CATALOG}
+        self.assertEqual(set().union(*groups.values()), set(GROUPS))
+        self.assertEqual({n for n in groups if "Ih" in groups[n]}, {20, 60, 80, 180, 240})
+        self.assertEqual({n for n in groups if "I" in groups[n]}, {140})
+        self.assertEqual(set(groups[20]), {"Ih"})
+        self.assertEqual(set(groups[24]), {"D6d"})
+        self.assertIn("D6h", groups[36])
+        self.assertIn("D3h", groups[36])
+        self.assertIn("C2v", groups[36])
+        self.assertGreaterEqual(len(groups[180]), 20)
+        for n in (60, 80, 140, 180, 240):
+            c = build(n, default_variant(n))
+            self.assertEqual(properties(c)["point_group"], "I" if n == 140 else "Ih")
+        for n in CATALOG:
+            self.assertEqual(set(groups[n]), {row["point_group"] for row in PREVIEWS[n].values()})
 
     def test_symmetry(self):
         for n, i, name, order in [(20, 1, "Ih", 120), (24, 1, "D6d", 24),
@@ -168,33 +195,43 @@ class Tests(unittest.TestCase):
             app = Studio(root)
             app.path = Path(path)
             root.update()
+            root.geometry("1000x660")
+            for n in (180, 240, 140):
+                app.n.set(n)
+                app.update_variants()
+                root.update()
+                self.assertEqual(set(app.group_buttons), set(representatives(n)))
+                self.assertIn("Verified examples", app.group_caption.cget("text"))
+                self.assertEqual(app.cage.variant, default_variant(n))
+                self.assertGreater(app.view.winfo_height(), 180)
+                for chip in app.group_buttons.values():
+                    self.assertTrue(chip.winfo_ismapped())
+                    self.assertGreaterEqual(chip.winfo_width(), chip.winfo_reqwidth())
+                app.group_buttons["D2"].invoke()
+                root.update()
+                self.assertEqual(app.cage.variant, representatives(n)["D2"])
+                self.assertEqual(app.panel.table.selection(), (str(app.cage.variant),))
+                self.assertIn("D2 ", app.panel.group.cget("text"))
             app.n.set(100)
             app.update_variants()
-            deadline = time.monotonic()+10
-            while not app.panel.rows and time.monotonic() < deadline:
-                root.update()
-                time.sleep(.025)
-            self.assertEqual(app.panel.ranking, [1, 2, 3, 4])
+            self.assertEqual([i for i in app.panel.ranking if i<=4], [1, 2, 3, 4])
             app.panel.rank.current(1)
             app.panel.rank_rows()
-            self.assertEqual(app.panel.ranking, [1, 3, 2, 4])
+            self.assertEqual([i for i in app.panel.ranking if i<=4], [1, 3, 2, 4])
             app.panel.rank.current(0)
             app.n.set(60)
             app.update_variants()
+            self.assertIn("Full census", app.group_caption.cget("text"))
             self.assertEqual(app.cage.contacts, 0)
-            deadline = time.monotonic()+10
-            while not app.panel.rows and time.monotonic() < deadline:
-                root.update()
-                time.sleep(.025)
-            self.assertEqual(app.panel.ranking, [1, 3, 2, 4])
+            self.assertEqual([i for i in app.panel.ranking if i<=4], [1, 3, 2, 4])
             self.assertIn("Ih", app.panel.group.cget("text"))
             app.axes_button.invoke()
             self.assertIn("no unique", app.legend.cget("text"))
             app.panel.rank.current(2)
             app.panel.rank_rows()
-            self.assertEqual(app.panel.ranking, [1, 2, 4, 3])
+            self.assertEqual([i for i in app.panel.ranking if i<=4], [1, 2, 4, 3])
             root.update()
-            app.panel.table.grid_slaves(row=2, column=0)[0].event_generate("<Button-1>")
+            app.panel.table.selection_set("2")
             root.update()
             self.assertEqual(app.cage.variant, 2)
             self.assertIn("C1", app.panel.group.cget("text"))

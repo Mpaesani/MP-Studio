@@ -11,7 +11,7 @@ import numpy as np
 
 from properties import Mesh, properties
 
-VERSION = "0.3"
+VERSION = "0.4"
 DT = 0.002
 WARMUP = 5000
 STRIDE = 50

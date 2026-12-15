@@ -1,4 +1,4 @@
-"""Offline sampler of a small reproducible set of face spirals (not enumeration)."""
+"""Legacy v0.3 sampler. Keep experimental output separate from stable IDs."""
 import json
 from pathlib import Path
 from random import Random
@@ -46,6 +46,6 @@ if __name__ == "__main__":
     for n in [20, *range(24, 241, 2)]:
         catalog[n] = sample(n)
         print(n, len(catalog[n]), flush=True)
-    Path(__file__).with_name("spirals.json").write_text(
+    Path(__file__).with_name("sampled_spirals.json").write_text(
         "{\n" + ",\n".join(f'  "{n}": {json.dumps(v)}' for n, v in catalog.items()) + "\n}\n"
     )

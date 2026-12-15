@@ -11,7 +11,7 @@ from tkinter import ttk, filedialog, messagebox
 
 from PIL import ImageTk
 
-from cage import CATALOG, build
+from cage import CATALOG, PREVIEWS, build, default_variant, representatives
 from engine import export, simulate, executable, VERSION
 from properties import properties, principal_axes
 from render import particle, chart, save_images, ACCENT, INK, AXIS_COLORS, unique_axis
@@ -43,11 +43,10 @@ def mount(canvas, image):
 @lru_cache(maxsize=24)
 def candidate(n, variant):
     cage = build(n, variant)
-    return cage, properties(cage)
-
-
-def compare(n):
-    return {i: candidate(n, i)[1] for i in range(1, len(CATALOG[n])+1)}
+    props = properties(cage)
+    if props["point_group"] != PREVIEWS[n][variant]["point_group"]:
+        raise ValueError("Symmetry mismatch. Check the catalogue files.")
+    return cage, props
 
 
 class PropertyPanel:
@@ -97,11 +96,29 @@ class PropertyPanel:
         self.rank.bind("<<ComboboxSelected>>", self.rank_rows)
         self.hint = label(self.frame, "", 12, color=MUTED)
         self.hint.pack(anchor="w", pady=(3, 5))
-        self.table = tk.Frame(self.frame, bg=WHITE)
-        self.table.pack(fill="x")
-        for i, title in enumerate(("ID", "Group", "Pairs", "Ψ", "Asphericity")):
-            self.table.columnconfigure(i, weight=1)
-            label(self.table, title, 12, True, MUTED).grid(row=0, column=i, pady=(0, 3))
+        area = tk.Frame(self.frame, bg=WHITE)
+        area.pack(fill="both", expand=True)
+        style = ttk.Style()
+        style.configure("MP.Treeview", font=("Segoe UI", -13), rowheight=22, foreground=INK)
+        style.configure("MP.Treeview.Heading", font=("Segoe UI", -12, "bold"))
+        style.map("MP.Treeview", background=[("selected", "#ffead2")],
+                  foreground=[("selected", ACCENT)])
+        columns = ("ID", "Group", "Pairs", "Ψ", "Asphericity")
+        self.table = ttk.Treeview(area, show="headings", height=4, columns=columns,
+                                  selectmode="browse", style="MP.Treeview")
+        scroll = ttk.Scrollbar(area, orient="vertical", command=self.table.yview)
+        self.table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.table.pack(side="left", fill="both", expand=True)
+        for col, width in zip(columns, (32, 52, 45, 59, 85)):
+            self.table.heading(col, text=col)
+            self.table.column(col, width=width, anchor="center")
+        self.table.bind("<<TreeviewSelect>>", self.pick)
+
+    def pick(self, event):
+        ids = self.table.selection()
+        if ids and int(ids[0]) != self.variant:
+            self.select(int(ids[0]))
 
     def update(self, cage, props):
         self.variant = cage.variant
@@ -116,19 +133,13 @@ class PropertyPanel:
             if "mean" in props:
                 value = f"{props['mean'][key]:.{digits}f} ± {props['sd_time'][key]:.{digits}f}"
             run.configure(text=value)
-        if self.n != cage.n:
-            self.n = cage.n
-            self.rows = {}
-            self.caption.configure(text=f"MP{self.n} isomers")
+        self.n = cage.n
+        self.rows = PREVIEWS[cage.n]
+        self.caption.configure(text=f"{len(self.rows)} isomer{'s' if len(self.rows) != 1 else ''}")
         self.rank_rows()
 
     def rank_rows(self, event=None):
-        for widget in self.table.grid_slaves():
-            if int(widget.grid_info()["row"]):
-                widget.destroy()
-        if not self.rows:
-            self.hint.configure(text="Building catalogue previews…")
-            return
+        self.table.delete(*self.table.get_children())
         mode = self.rank.current()
         self.hint.configure(text=["Fewest pairs, then highest Ψ", "Highest mesh sphericity",
                                   "Lowest asphericity"][mode] + "  ·  Select a preview")
@@ -147,13 +158,10 @@ class PropertyPanel:
             shape = p["initial"]
             values = [f"{i:02d}", p["point_group"], str(p["pentagon_pairs"]),
                       f"{shape['mesh_sphericity']:.4f}", f"{shape['asphericity']:.4f}"]
-            current = i == self.variant
-            for k, value in enumerate(values):
-                cell = label(self.table, value, 13, current, ACCENT if current else INK,
-                             cursor="hand2")
-                cell.configure(bg="#ffead2" if current else (BG if j % 2 == 0 else WHITE))
-                cell.grid(row=j, column=k, sticky="ew", ipady=2)
-                cell.bind("<Button-1>", lambda event, v=i: self.select(v))
+            self.table.insert("", "end", iid=str(i), values=values)
+        self.table.selection_set(str(self.variant))
+        self.table.focus(str(self.variant))
+        self.table.see(str(self.variant))
 
 
 class Studio:
@@ -170,7 +178,7 @@ class Studio:
         self.yaw, self.pitch = .25, -.30
         self.heat = tk.BooleanVar(value=False)
         self.axes = tk.BooleanVar(value=False)
-        self.comparison = None
+        self.group_buttons = {}
         self.path = ROOT / "runs"
         self.charts = {}
         self.resize = None
@@ -232,12 +240,16 @@ class Studio:
         self.info = label(main, "", 13, color=MUTED)
         self.info.pack(anchor="w", pady=(5, 0))
         self.stats = label(main, "", 13, True, ACCENT, justify="center")
-        self.stats.pack(side="bottom", pady=(12, 0))
-        tk.Frame(main, height=1, bg=LINE).pack(side="bottom", fill="x", pady=(13, 0))
+        self.stats.pack(side="bottom", pady=(5, 0))
+        self.groups = tk.Frame(main, bg=WHITE)
+        self.groups.pack(side="bottom", fill="x", pady=(3, 0))
+        self.group_caption = label(main, "", 13, True)
+        self.group_caption.pack(side="bottom", anchor="w", pady=(5, 0))
+        tk.Frame(main, height=1, bg=LINE).pack(side="bottom", fill="x", pady=(6, 0))
         self.legend = label(main, "", 13, color=INK, height=2)
         self.legend.pack(side="bottom")
         tools = tk.Frame(main, bg=WHITE)
-        tools.pack(side="bottom", fill="x", pady=(0, 8))
+        tools.pack(side="bottom", fill="x")
         label(tools, "Drag to rotate  ·  Double-click to reset", 12, color=MUTED).pack(side="left")
         self.axes_button = tk.Checkbutton(tools, text="Axes", bg=WHITE, activebackground=WHITE,
                                           fg=INK, font=("Segoe UI", -13), command=self.draw,
@@ -248,6 +260,7 @@ class Studio:
         self.view.bind("<ButtonPress-1>", self.begin_drag)
         self.view.bind("<Double-Button-1>", self.reset)
         self.view.bind("<B1-Motion>", self.drag)
+        self.view.bind("<Configure>", lambda event: self.draw())
 
         right = tk.Frame(body, bg=BG)
         right.grid(row=0, column=2, sticky="nsew")
@@ -288,23 +301,35 @@ class Studio:
             tab.configure(bg=ACCENT if i == idx else WHITE, fg=WHITE if i == idx else MUTED)
 
     def select_isomer(self, variant):
-        if self.busy or variant == self.cage.variant:
+        if self.busy:
+            self.panel.table.selection_set(str(self.cage.variant))
+            return
+        if variant == self.cage.variant:
             return
         self.n.set(self.cage.n)
         self.v.set(variant)
         self.preview()
 
-    def finish_comparison(self, job):
-        if job is not self.comparison:
-            return
-        if not job.done():
-            self.root.after(70, self.finish_comparison, job)
-            return
-        try:
-            self.panel.rows = job.result()
-            self.panel.rank_rows()
-        except Exception as exc:
-            self.panel.hint.configure(text=f"Comparison failed · {str(exc)[:32]}")
+    def show_groups(self, n, current):
+        groups = representatives(n)
+        count = len(groups)
+        coverage = "Full census" if n <= 72 else "Verified examples"
+        self.group_caption.configure(text=f"{count} point group{'s' if count != 1 else ''}   ·   {coverage}")
+        for widget in self.group_buttons.values():
+            widget.destroy()
+        self.group_buttons.clear()
+        columns = min(7, len(groups))
+        for col in range(7):
+            self.groups.columnconfigure(col, weight=int(col < columns), uniform="chips" if col < columns else "")
+        for j, (name, variant) in enumerate(groups.items()):
+            active = current == name
+            chip = tk.Button(self.groups, text=name, command=lambda i=variant: self.select_isomer(i),
+                             bg=ACCENT if active else BG, fg=WHITE if active else INK,
+                             activebackground="#ffdab0", activeforeground=INK,
+                             font=("Segoe UI", -13, "bold"), bd=0, padx=1, pady=1,
+                             cursor="hand2")
+            chip.grid(row=j//columns, column=j%columns, sticky="ew", padx=2, pady=2)
+            self.group_buttons[name] = chip
 
     def control(self, parent, title, value, options=None):
         row = tk.Frame(parent, bg=WHITE)
@@ -330,7 +355,7 @@ class Studio:
         if n.isdigit() and int(n) in CATALOG:
             self.v.configure(values=list(range(1, len(CATALOG[int(n)])+1)))
             if self.cage is None or self.cage.n != int(n):
-                self.v.set("1")
+                self.v.set(default_variant(int(n)))
                 self.preview()
 
     def preview(self, event=None):
@@ -344,20 +369,15 @@ class Studio:
             return False
         self.v.configure(values=list(range(1, len(CATALOG[n])+1)))
         self.cage, self.result = cage, None
-        changed = n != self.panel.n
         self.panel.update(cage, props)
+        self.show_groups(n, props["point_group"])
         self.switch(0)
-        if changed:
-            if self.comparison:
-                self.comparison.cancel()
-            self.comparison = self.pool.submit(compare, n)
-            self.finish_comparison(self.comparison)
         self.msd_caption.configure(text=self.default_caption)
         self.heat.set(False)
         self.toggle.configure(state="disabled")
         self.title.configure(text=f"MP{n}   /   {variant:02d}")
         self.info.configure(text=f"{n} nodes    ·    {len(cage.edges)} bonds    ·    Initial geometry")
-        self.stats.configure(text="Topology verified\nClosed surface   ·   3 bonds per node")
+        self.stats.configure(text="Closed surface   ·   3 bonds per node")
         self.status.configure(text="Ready   /   Build a model or start a short LAMMPS check.", fg=ACCENT)
         self.redraw()
         return True
@@ -491,7 +511,9 @@ class Studio:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nodes", type=int, help="Build this size without opening the GUI")
-    parser.add_argument("--isomer", type=int, default=1)
+    parser.add_argument("--isomer", type=int, help="Local catalogue ID")
+    parser.add_argument("--list-groups", action="store_true", help="List verified groups for this size")
+    parser.add_argument("--group", help="Select a point group, e.g. Ih or D3h")
     parser.add_argument("--steps", type=int, default=20000)
     parser.add_argument("--temp", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=198098)
@@ -505,7 +527,20 @@ def main():
         Studio(root)
         root.mainloop()
     else:
-        cage = build(args.nodes, args.isomer)
+        if args.nodes not in CATALOG:
+            parser.error("Choose 20 or even N from 24 to 240")
+        groups = representatives(args.nodes)
+        if args.list_groups:
+            print("Full point-group census" if args.nodes <= 72 else "Verified examples (coverage may be partial)")
+            for name, variant in groups.items():
+                print(f"{name:4}  --isomer {variant}")
+            return
+        if args.group and (args.group not in groups or args.isomer is not None):
+            parser.error("Choose one group without --isomer. Available groups: " + ", ".join(groups))
+        variant = groups[args.group] if args.group else args.isomer
+        if variant is None:
+            variant = default_variant(args.nodes)
+        cage, _ = candidate(args.nodes, variant)
         folder = export(cage, args.output, args.steps, args.temp, args.seed)
         print(folder, flush=True)
         save_images(folder, cage)

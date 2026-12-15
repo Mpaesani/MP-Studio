@@ -1,10 +1,10 @@
-# MP Studio v0.3
+# MP Studio v0.4
 
 Build a flexible nanoparticle from a fullerene graph, inspect its geometry and export a ready-to-run LAMMPS input. MP Studio works offline and includes a desktop interface and a command line. The [MetaParticle model](https://doi.org/10.1063/5.0232274) represents a deformable shell as a network of beads joined by elastic bonds.
 
-**New in v0.3** · Use [Particle Properties](#particle-properties) to compare isomers before running LAMMPS. Explore the ideal point group, shared pentagon edges and principal axes, then see how the geometry fluctuates during a simulation.
+**New in v0.4** · Enter a node count to see the [point groups](#choose-a-symmetry) available at that size. Select a group to build an example, then use [Particle Properties](#particle-properties) to compare isomers and see how their geometry fluctuates during a simulation.
 
-[Download v0.3 (ZIP)](https://github.com/Mpaesani/MP-Studio/archive/refs/tags/v0.3.zip) · [Get started](#get-started) · [Run the MP60 example](#try-mp60) · [Output files](#output-files)
+[Download v0.4 (ZIP)](https://github.com/Mpaesani/MP-Studio/archive/refs/tags/v0.4.zip) · [Get started](#get-started) · [Run the MP60 example](#try-mp60) · [Output files](#output-files)
 
 | Initial MP60 | Mean energy per bond |
 |:---:|:---:|
@@ -36,6 +36,31 @@ python studio.py --nodes 52 --isomer 2 --steps 20000 --temp 1 --seed 198098 --ru
 
 To run the exported simulation separately, use `lmp -in run.in` in a fresh copy of the output directory with the matching data file. This produces the raw outputs. MP Studio computes the plots and CSVs when it launches a simulation itself.
 
+## Choose a symmetry
+
+Enter **180** in **Nodes** and press Enter. MP Studio opens the icosahedral cage (Ih) and shows 20 point groups under the viewer. Click **D6h** or **D5d** to compare cages with the same bead count. The highlighted button gives the ideal full group of the selected graph. The scrollable table lists individual isomers, so more than one row can have the same group.
+
+| Nodes | Point groups in v0.4 | Default group | Coverage |
+|---:|---:|:---:|:---|
+| 36 | 8 | C2v | Full census |
+| 52 | 11 | C1 | Full census |
+| 60 | 15 | Ih | Full census |
+| 140 | 19 | I | Verified examples |
+| 180 | 20 | Ih | Verified examples |
+| 240 | 22 | Ih | Verified examples |
+
+**Full census** covers every distinct point group at supported sizes through 72 nodes. We enumerated closed pentagon-starting face spirals, grouped equivalent starts in both directions and checked the number of distinct graphs against [House of Graphs](https://houseofgraphs.org/meta-directory/fullerenes) for each size. For example, MP60 has 1,812 graphs and 15 groups. The app supplies representatives rather than loading every graph. Run `python audit_groups.py 36` to repeat the check for one size. Larger audits can take several minutes.
+
+**Verified examples** covers 74–240 nodes. Each button has a concrete graph whose full group is verified when loaded. This is a lower bound on the number of groups at that size. An absent button does not rule out a group. The distinction matters at MP180, where the [graph census](https://houseofgraphs.org/meta-directory/fullerenes) has 79,538,751 isomers. One graph can have many symmetry operations but only one full point group.
+
+The icosahedral families are covered throughout the supported range. The Goldberg–Coxeter construction on the dodecahedron gives N = 20(h² + hk + k²). The cases k = 0 or h = k give Ih at 20, 60, 80, 180 and 240. The chiral case (2,1) gives I at 140. See [Schwerdtfeger, Wirz & Avery (2015), p. 111](https://doi.org/10.1002/wcms.1207). The default prioritizes Ih, then I, otherwise isomer 1. Within each group, the button loads the example with the fewest adjacent pentagon pairs, breaking ties by highest initial mesh sphericity. To reproduce an older selection, specify its original ID.
+
+```sh
+python studio.py --nodes 180 --list-groups
+python studio.py --nodes 180 --group Ih --run
+python studio.py --nodes 180 --isomer 1
+```
+
 ## Particle Properties
 
 Set **Nodes** to **60** and press Enter. Select a row in **Particle Properties** to load its preview. Changing isomers clears the current run display and leaves saved results on disk.
@@ -47,7 +72,7 @@ Set **Nodes** to **60** and press Enter. Select a row in **Particle Properties**
 | 03 | C₁ | 1 | 5 | 3.4501 | 0.8593 | 0.0993 |
 | 04 | C₁ | 1 | 5 | 3.4498 | 0.8462 | 0.0772 |
 
-These are rounded values for the initial previews. All four have nearly the same Rg. Compare **02** and **03** to see why the choice of metric matters. Isomer 03 has higher mesh sphericity, while 02 has lower asphericity. The first measure uses surface area and volume, and the second uses the distribution of beads about the center of mass.
+These are the first four MP60 entries, with rounded values for the initial previews. All four have nearly the same Rg. Compare **02** and **03** to see why the choice of metric matters. Isomer 03 has higher mesh sphericity, while 02 has lower asphericity. The first measure uses surface area and volume, and the second uses the distribution of beads about the center of mass.
 
 To find a round MP100 with few adjacent pentagons, enter **100**, press Enter and use **Pairs first**. This sorts the initial geometries by increasing number of shared pentagon edges, breaking ties by decreasing mesh sphericity. **Highest Ψ** and **Lowest asphericity** sort by one metric each. Only the bundled isomers for this size participate. The comparison uses initial geometry and makes no prediction of stability. **IPR** stands for the isolated pentagon rule. Each edge shared by two pentagons counts once, and zero such edges satisfies the rule.
 
@@ -77,10 +102,11 @@ MP Studio implements the isolated-particle model from Massimiliano Paesani and I
 
 ## Which structures are supported?
 
-The bundled catalogue has 388 selected face spirals across 110 sizes, N = 20 and all even N from 24 to 240. MP22 is impossible for this class. For example, MP52 has 78 edges, 12 pentagons and 16 hexagons. Its four options are distinct graphs. The local isomer numbers indicate catalogue order, not a standard chemical index, point group, energy ranking or a complete enumeration. Larger sizes can have adjacent pentagons. Only the first MP60 is explicitly matched to the historical MP60 graph. Atom numbering, orientation and coordinates can differ.
+The bundled catalogue has 1,483 structures across 110 sizes, N = 20 and all even N from 24 to 240. MP22 is impossible for this class. All 28 fullerene point groups appear across the catalogue, spanning 1,225 distinct size and group combinations. MP52 has 78 edges, 12 pentagons and 16 hexagons. The isomer IDs are local to MP Studio. A shared node count and point group do not establish identity with a specific published structure. Atom numbering, orientation and coordinates can differ.
 
-- `build_catalog.py` is an optional offline sampler that regenerates and replaces `spirals.json`. It samples candidate face sequences, filters duplicates with a graph hash and favors fewer adjacent pentagons and a more isotropic low-lying graph spectrum. Keep the saved indices or the entire model JSON when sharing a variant. The catalogue ships precomputed for instant selection.
-- `spiral.py` triangulates the dual along the face sequence. `cage.py` takes the dual again and independently checks the simple cubic graph, connectivity under removal of any two vertices, planarity, faces of the embedding and Euler characteristic. A regularized spectral embedding uses a target edge of 1.39 σ and polygon diagonals for the initial shape. These geometric restraints are absent from LAMMPS. Initial distance checks reject overstretched bonds or nonbonded overlaps.
+- `spirals.json` retains all 388 v0.3 entries. The offline index `symmetries.json` stores a legacy ID or twelve one-based pentagon positions followed by the group, shared pentagon count and two rounded initial shape metrics. New examples were found by growing cyclically repeated rings on the dual triangulation, joining compatible caps, modifying local edges and enumerating small graphs. The interface reads this index immediately and rebuilds the selected graph from its spiral. Save `model.json` when sharing a structure.
+- `build_catalog.py` is the optional legacy sampler. Its output goes to `sampled_spirals.json` so it cannot change the shipped IDs. Sampling alone misses many high-symmetry cages.
+- `spiral.py` triangulates the dual along the face sequence. `cage.py` takes the dual again and independently checks the simple cubic graph, connectivity under removal of any two vertices, planarity, faces of the embedding and Euler characteristic. A regularized spectral embedding uses a target edge of 1.39 σ and polygon diagonals for the initial shape. For elongated cages, Studio can try higher transverse modes if the first three modes collapse the projection. These geometric restraints are absent from LAMMPS. Initial distance checks reject overstretched bonds or nonbonded overlaps.
 - The graph construction follows the face spiral and dual representation described by [Schwerdtfeger, Wirz & Avery (2015)](https://doi.org/10.1002/wcms.1207), especially Figs. 3 and 6. The first MP60 uses their illustrated pentagon indices. Model background and observables follow [Paesani & Ilie (2024)](https://doi.org/10.1063/5.0232274).
 
 ## Simulation and scope
