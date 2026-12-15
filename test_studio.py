@@ -1,4 +1,5 @@
 """Run with python -m unittest -v in this folder. Extra tests via MP_FULL and MP_GUI."""
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -11,6 +12,7 @@ import numpy as np
 
 from cage import CATALOG, build, topology
 from engine import export, simulate, msd, executable, diffusion_3d
+from properties import Mesh, automorphisms, properties
 
 
 class Tests(unittest.TestCase):
@@ -32,6 +34,51 @@ class Tests(unittest.TestCase):
                     self.assertEqual(sorted(map(len, cage.faces)), [5]*12+[6]*(n//2-10))
                     self.assertTrue(np.all(np.isfinite(cage.xyz)))
                     self.assertEqual(cage.spiral, pent)
+                    props = properties(cage)
+                    self.assertTrue(0 < props["initial"]["mesh_sphericity"] <= 1)
+                    self.assertEqual(props["isolated_pentagon_rule"], cage.contacts == 0)
+                    self.assertIn(props["group_order"], (1, 2, 3, 4, 6, 8, 10, 12, 20, 24, 60, 120))
+
+    def test_symmetry(self):
+        for n, i, name, order in [(20, 1, "Ih", 120), (24, 1, "D6d", 24),
+                                  (26, 1, "D3h", 12), (28, 1, "Td", 24),
+                                  (28, 2, "D2", 4), (36, 1, "C2v", 4),
+                                  (36, 4, "Cs", 2), (60, 1, "Ih", 120), (60, 2, "C1", 1)]:
+            with self.subTest(n=n, variant=i):
+                cage = build(n, i)
+                props = properties(cage)
+                self.assertEqual((props["point_group"], props["group_order"]), (name, order))
+                if n <= 36:
+                    g = nx.Graph(cage.edges)
+                    matcher = nx.algorithms.isomorphism.GraphMatcher(g, g)
+                    ref = {tuple(p[j] for j in range(n)) for p in matcher.isomorphisms_iter()}
+                    self.assertEqual(set(automorphisms(cage)), ref)
+        self.assertEqual(build(20).contacts, 30)
+        self.assertEqual(build(60, 2).contacts, 5)
+
+    def test_geometry(self):
+        cube = np.array([[-1,-1,-1], [1,-1,-1], [1,1,-1], [-1,1,-1],
+                         [-1,-1,1], [1,-1,1], [1,1,1], [-1,1,1]])
+        faces = [[3,2,1,0], [4,5,6,7], [0,1,5,4], [1,2,6,5], [2,3,7,6], [3,0,4,7]]
+        mesh = Mesh(faces)
+        result = mesh.measure(cube)
+        self.assertAlmostEqual(result["volume_sigma3"], 8)
+        self.assertAlmostEqual(result["area_sigma2"], 24)
+        self.assertAlmostEqual(result["mesh_sphericity"], np.pi/6)
+        self.assertAlmostEqual(result["asphericity"], 0)
+        scaled = cube*[3, 2, 1]
+        shape = mesh.measure(scaled)
+        self.assertAlmostEqual(shape["Rg_sigma"], np.sqrt(14))
+        self.assertAlmostEqual(shape["asphericity"], 6.5/14)
+        self.assertAlmostEqual(shape["acylindricity"], 3/14)
+        for i in [1, 2, 3]:
+            self.assertAlmostEqual(shape[f"rms{i}_sigma"], 4-i)
+        rotated = scaled @ np.array([[.6, .8, 0], [-.8, .6, 0], [0, 0, 1]]) + [8, 2, -4]
+        flipped = Mesh([f[::-1] for f in faces]).measure(rotated)
+        for k in shape:
+            self.assertAlmostEqual(shape[k], flipped[k])
+        with self.assertRaises(ValueError):
+            mesh.measure(cube*0)
 
     def test_reference(self):
         path = Path(__file__).resolve().parents[1] / "MetaParticle-main.zip"
@@ -57,6 +104,9 @@ class Tests(unittest.TestCase):
             self.assertIn("fix integrate all nve", code)
             self.assertNotIn("fix momentum", code)
             self.assertIn("78 bonds", (folder/"MP52.data").read_text())
+            props = json.loads((folder/"model.json").read_text())["particle_properties"]
+            self.assertEqual(props["point_group"], "C1")
+            self.assertEqual(props["pentagon_pairs"], 7)
             self.assertNotEqual(export(cage, root), folder)
             for args in [(21, 1, 200), (1000, -1, 200), (1000, 1, 0)]:
                 with self.assertRaises(ValueError):
@@ -93,6 +143,14 @@ class Tests(unittest.TestCase):
                     self.assertFalse(r["summary"]["warnings"])
                     self.assertEqual(len(r["energy"]), 3*n//2)
                     self.assertGreater(r["msd"][-1], 0)
+                    shapes = np.genfromtxt(folder/"shape.csv", delimiter=",", names=True)
+                    self.assertEqual(len(shapes), 101)
+                    props = r["summary"]["particle_properties"]
+                    self.assertAlmostEqual(props["mean"]["Rg_sigma"], r["summary"]["mean_rg"])
+                    for key in props["initial"]:
+                        self.assertAlmostEqual(props["mean"][key], shapes[key].mean())
+                        self.assertAlmostEqual(props["sd_time"][key], shapes[key].std())
+                    self.assertGreater(props["mean"]["asphericity"], 0)
                     # Compare the first frame's LAMMPS bond energy to FENE + WCA.
                     d, e = np.loadtxt(folder/"bonds.dump", skiprows=9,
                                       max_rows=3*n//2, usecols=(2, 3)).T
@@ -110,9 +168,37 @@ class Tests(unittest.TestCase):
             app = Studio(root)
             app.path = Path(path)
             root.update()
+            app.n.set(100)
+            app.update_variants()
+            deadline = time.monotonic()+10
+            while not app.panel.rows and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.025)
+            self.assertEqual(app.panel.ranking, [1, 2, 3, 4])
+            app.panel.rank.current(1)
+            app.panel.rank_rows()
+            self.assertEqual(app.panel.ranking, [1, 3, 2, 4])
+            app.panel.rank.current(0)
             app.n.set(60)
             app.update_variants()
             self.assertEqual(app.cage.contacts, 0)
+            deadline = time.monotonic()+10
+            while not app.panel.rows and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.025)
+            self.assertEqual(app.panel.ranking, [1, 3, 2, 4])
+            self.assertIn("Ih", app.panel.group.cget("text"))
+            app.axes_button.invoke()
+            self.assertIn("no unique", app.legend.cget("text"))
+            app.panel.rank.current(2)
+            app.panel.rank_rows()
+            self.assertEqual(app.panel.ranking, [1, 2, 4, 3])
+            root.update()
+            app.panel.table.grid_slaves(row=2, column=0)[0].event_generate("<Button-1>")
+            root.update()
+            self.assertEqual(app.cage.variant, 2)
+            self.assertIn("C1", app.panel.group.cget("text"))
+            self.assertIn("Principal axes", app.legend.cget("text"))
             app.n.set(52)
             app.update_variants()
             app.start(False)
@@ -127,12 +213,17 @@ class Tests(unittest.TestCase):
             self.assertEqual(app.result["summary"]["frames"], 401)
             self.assertIn("Dashed fit", app.msd_caption.cget("text"))
             self.assertGreater(app.result["summary"]["diffusion_3d"]["D_sigma2_per_tau"], 0)
+            app.tabs[0].invoke()
+            self.assertIn("±", app.panel.cells["mesh_sphericity"][1].cget("text"))
             for w, h in [(1180, 730), (1000, 660)]:
                 root.geometry(f"{w}x{h}")
                 root.update()
                 app.redraw()
                 self.assertGreater(app.view.winfo_height(), 200)
                 self.assertGreater(app.charts["msd"].winfo_width(), 220)
+                for widget in (app.panel.frame, app.panel.table, app.inputs[-1]):
+                    self.assertGreaterEqual(widget.winfo_height(), widget.winfo_reqheight())
+                    self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
                 for widget in app.inputs:
                     self.assertTrue(widget.winfo_ismapped())
                 print("GUI", w, h, app.view.winfo_width(), app.view.winfo_height(),

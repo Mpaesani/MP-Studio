@@ -1,6 +1,10 @@
-# MP Studio v0.2
+# MP Studio v0.3
 
 Build a flexible nanoparticle from a fullerene graph, inspect its geometry and export a ready-to-run LAMMPS input. MP Studio works offline and includes a desktop interface and a command line. The [MetaParticle model](https://doi.org/10.1063/5.0232274) represents a deformable shell as a network of beads joined by elastic bonds.
+
+**New in v0.3** · Use [Particle Properties](#particle-properties) to compare isomers before running LAMMPS. Explore the ideal point group, shared pentagon edges and principal axes, then see how the geometry fluctuates during a simulation.
+
+[Download v0.3 (ZIP)](https://github.com/Mpaesani/MP-Studio/archive/refs/tags/v0.3.zip) · [Get started](#get-started) · [Run the MP60 example](#try-mp60) · [Output files](#output-files)
 
 | Initial MP60 | Mean energy per bond |
 |:---:|:---:|
@@ -31,6 +35,29 @@ python studio.py --nodes 52 --isomer 2 --steps 20000 --temp 1 --seed 198098 --ru
 ```
 
 To run the exported simulation separately, use `lmp -in run.in` in a fresh copy of the output directory with the matching data file. This produces the raw outputs. MP Studio computes the plots and CSVs when it launches a simulation itself.
+
+## Particle Properties
+
+Set **Nodes** to **60** and press Enter. Select a row in **Particle Properties** to load its preview. Changing isomers clears the current run display and leaves saved results on disk.
+
+| MP60 isomer | Ideal point group | Operations | Shared pentagon edges | Rg (σ) | Mesh Ψ | Asphericity |
+|:---|:---|---:|---:|---:|---:|---:|
+| 01 | Iₕ | 120 | 0 | 3.4444 | 0.9032 | 0.0000 |
+| 02 | C₁ | 1 | 5 | 3.4484 | 0.8467 | 0.0676 |
+| 03 | C₁ | 1 | 5 | 3.4501 | 0.8593 | 0.0993 |
+| 04 | C₁ | 1 | 5 | 3.4498 | 0.8462 | 0.0772 |
+
+These are rounded values for the initial previews. All four have nearly the same Rg. Compare **02** and **03** to see why the choice of metric matters. Isomer 03 has higher mesh sphericity, while 02 has lower asphericity. The first measure uses surface area and volume, and the second uses the distribution of beads about the center of mass.
+
+To find a round MP100 with few adjacent pentagons, enter **100**, press Enter and use **Pairs first**. This sorts the initial geometries by increasing number of shared pentagon edges, breaking ties by decreasing mesh sphericity. **Highest Ψ** and **Lowest asphericity** sort by one metric each. Only the bundled isomers for this size participate. The comparison uses initial geometry and makes no prediction of stability. **IPR** stands for the isolated pentagon rule. Each edge shared by two pentagons counts once, and zero such edges satisfies the rule.
+
+**Ideal point group.** The symmetry label describes the ideal polyhedron of the connectivity graph. A thermal snapshot or a numerically optimized preview can have lower geometric symmetry. MP Studio maps one pentagon to all possible images in both orientations, propagates each map through the cyclic neighbor orders, and counts the valid automorphisms. It classifies orbits of vertices, edges and faces by stabilizer order using [Schwerdtfeger, Wirz & Avery (2015), equations 10–11 and Fig. 13](https://doi.org/10.1002/wcms.1207). No distance tolerance enters this classification.
+
+**Geometry.** The initial column uses the exported coordinates before minimization. After **Run & analyze**, switch back from **Run plots** to **Particle Properties** for the temporal mean and population SD across all saved post-warm-up frames. Each measurement uses the unwrapped coordinates of a single frame. SD describes fluctuations over time. The isomer table always refers to the initial structures.
+
+- For the descending eigenvalues λ₁ ≥ λ₂ ≥ λ₃ of the equal-mass gyration tensor, Rg² = λ₁ + λ₂ + λ₃. Normalized asphericity is [λ₁ − (λ₂ + λ₃)/2] / Rg² and acylindricity is (λ₂ − λ₃) / Rg², following [Paesani & Ilie (2024), Supplementary Figs. S2–S3](https://doi.org/10.1063/5.0232274).
+- **Axes** overlays the principal directions of the displayed configuration, initially the preview and after a run the last frame. Blue, purple and green correspond to axes 1, 2 and 3. Lengths scale with the RMS projections √λᵢ. Directions with eigenvalue gaps ≤ 10⁻⁵ λ₁ are hidden because they are ambiguous. Equal variances imply isotropic second moments, even for a faceted cage.
+- Mesh sphericity Ψ = 36πV²/A³. Each oriented polygon connects its bead centers to the polygon centroid in a fan of triangles. A sums triangle areas and V takes the absolute value of the signed tetrahedral volume sum. This mesh estimate differs from the OVITO alpha shape in the paper. It omits bead radii, depends on the triangulation for nonplanar faces and assumes a closed, non-self-intersecting surface.
 
 ## Try MP60
 
@@ -68,7 +95,7 @@ A passing check means LAMMPS completed the run without reported warnings, the sa
 
 The MSD panel shows a short-run estimate of the particle's translational diffusion coefficient in σ²/τ. MP Studio computes the center of mass from unwrapped positions of the equal-mass beads, averages squared displacements over time origins and fits MSD(t) = 6 D t + b by ordinary least squares. The intercept is free. The dashed segment marks the fitted lags. The GUI also reports the fit window and R².
 
-The v0.2 window is a heuristic for this Langevin setup. It starts at three damping times to skip the early velocity transient and ends at the earlier of six damping times or 40% of the sampling duration. At the defaults this selects lags 7.2–14.2 τ. At least ten lag points spanning one damping time are required. The estimate is withheld for shorter runs or nonpositive slopes. A fit with R² below 0.90 is marked weak. Try 20,000 sampling steps or more.
+The fit window is a heuristic for this Langevin setup. It starts at three damping times to skip the early velocity transient and ends at the earlier of six damping times or 40% of the sampling duration. At the defaults this selects lags 7.2–14.2 τ. At least ten lag points spanning one damping time are required. The estimate is withheld for shorter runs or nonpositive slopes. A fit with R² below 0.90 is marked weak. Try 20,000 sampling steps or more.
 
 The time origins and neighboring lags overlap. A high R² does not establish a diffusive regime or quantify uncertainty. Inspect window dependence and independent replicas for quantitative work. The original paper used different dynamics. Avoid comparing absolute transport coefficients across the two protocols without a time and friction mapping.
 
@@ -76,12 +103,13 @@ The time origins and neighboring lags overlap. A high R² does not establish a d
 
 | Files | Contents |
 |---|---|
-| MP52.data (or other size), run.in, model.json | Initial geometry, interactions and protocol, face cycles, edge list, one-based pentagon indices, seeds and timing |
+| MP52.data (or other size), run.in, model.json | Initial geometry, interactions and protocol, face cycles, edge list, one-based pentagon indices, seeds, timing and initial particle_properties including ideal symmetry |
 | particle.png, energy_map.png | Initial face colors and final geometry with mean bond energies. Energy colors run from violet (minimum) to gold (maximum), rescaled per run |
 | trajectory.lammpstrj, bonds.dump, relaxed.data | Unwrapped positions and local bond data every 50 steps including step 0 after warm-up, and final configuration |
 | msd.csv, msd.png | Three-dimensional COM MSD and the number of origins at each lag, plus the plotted diffusion estimate. The diffusion_3d field in summary.json records D_sigma2_per_tau, fit status and available diagnostics |
 | bond_energy.csv, histogram.png | Temporal mean and population SD for each sorted pair of bead IDs. The histogram counts the means, one per bond. SD measures temporal fluctuations |
-| shape.csv, summary.json, log.lammps, screen.txt | Rg and longest sampled bond over time, numerical check summary, LAMMPS log and console |
+| shape.csv | Time, Rg, longest bond, mesh sphericity, asphericity, acylindricity, three RMS projections, mesh area and volume for every sampled frame |
+| summary.json, log.lammps, screen.txt | Numerical check summary with particle_properties (initial, mean and sd_time), LAMMPS log and console |
 
 ## Tests
 

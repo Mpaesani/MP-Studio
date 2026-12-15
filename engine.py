@@ -9,7 +9,9 @@ import tempfile
 
 import numpy as np
 
-VERSION = "0.2"
+from properties import Mesh, properties
+
+VERSION = "0.3"
 DT = 0.002
 WARMUP = 5000
 STRIDE = 50
@@ -75,6 +77,7 @@ write_data relaxed.data
     meta = dict(version=VERSION, n=cage.n, variant=cage.variant, pentagon_indices=cage.spiral,
                 faces=[[i+1 for i in f] for f in cage.faces],
                 edges=[[a+1, b+1] for a, b in cage.edges], pentagon_contacts=cage.contacts,
+                particle_properties=properties(cage),
                 dt=DT, temperature=temp, damping=DAMP, velocity_seed=seed,
                 langevin_seed=seed+1, warmup=WARMUP, steps=steps, stride=STRIDE)
     (folder / "model.json").write_text(json.dumps(meta, indent=2))
@@ -164,7 +167,8 @@ def analyze(folder):
     coords = frames(folder / "trajectory.lammpstrj", n, ["id", "type", "xu", "yu", "zu"])
     links = frames(folder / "bonds.dump", len(edges),
                    ["c_ends[1]", "c_ends[2]", "c_bondinfo[1]", "c_bondinfo[2]"])
-    com, radii, energies, longest = [], [], [], []
+    mesh = Mesh([np.asarray(f)-1 for f in m["faces"]])
+    com, shapes, energies, longest = [], [], [], []
     for expected in range(0, m["steps"]+1, m["stride"]):
         try:
             t, p = next(coords)
@@ -183,7 +187,7 @@ def analyze(folder):
         if not np.allclose(d, b[order, 2], atol=1e-6) or d.max() >= R0:
             raise ValueError("Inconsistent bond distances or exceeded FENE limit")
         com.append(xyz.mean(axis=0))
-        radii.append(np.sqrt(np.mean(np.sum((xyz-com[-1])**2, axis=1))))
+        shapes.append(mesh.measure(xyz))
         energies.append(b[order, 3])
         longest.append(d.max())
     if next(coords, None) or next(links, None):
@@ -197,13 +201,19 @@ def analyze(folder):
           zip(lag, curve, len(com)-np.arange(len(curve))))
     table(folder / "bond_energy.csv", ["atom1", "atom2", "mean_energy_epsilon", "sd_time"],
           zip(*edges.T, avg, np.std(energies, axis=0)))
-    table(folder / "shape.csv", ["time_tau", "Rg_sigma", "max_bond_sigma"],
-          zip(np.arange(len(radii))*delta, radii, longest))
+    series = {key: np.array([s[key] for s in shapes]) for key in shapes[0]}
+    radii = series["Rg_sigma"]
+    extra = [key for key in series if key != "Rg_sigma"]
+    table(folder / "shape.csv", ["time_tau", "Rg_sigma", "max_bond_sigma", *extra],
+          zip(np.arange(len(shapes))*delta, radii, longest, *(series[k] for k in extra)))
+    measured = dict(mean={k: v.mean() for k, v in series.items()},
+                    sd_time={k: v.std() for k, v in series.items()})
     log = (folder / "log.lammps").read_text(errors="replace")
     warnings = sorted(set(l for l in log.splitlines() if "WARNING" in l))
     if max(longest) >= 0.95 * R0:
         warnings.append("Sampled bond within 5% of the FENE limit")
     summary = dict(analysis_version=VERSION, diffusion_3d=diffusion,
+                   particle_properties={**m.get("particle_properties", {}), **measured},
                    frames=len(com), max_bond=max(longest), mean_rg=np.mean(radii),
                    mean_bond_energy=avg.mean(), warnings=warnings,
                    status="review" if warnings else "quick check passed")

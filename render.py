@@ -7,6 +7,8 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.colors import LinearSegmentedColormap
 
+from properties import principal_axes
+
 HEAT = LinearSegmentedColormap.from_list("MP", ["#362051", "#902854", "#d74a26", "#f69014", "#ffcb4d"])
 ACCENT = "#b64906"
 INK = "#262734"
@@ -23,7 +25,8 @@ def bead(radius):
     return Image.fromarray(np.dstack((rgb.clip(0, 255), (rho <= 1)*255)).astype("uint8"))
 
 
-def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=False):
+def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=False,
+             axes=False):
     scale = 2
     w, h = [int(x*scale) for x in size]
     image = Image.new("RGB", (w, h), "white")
@@ -31,7 +34,8 @@ def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=Fals
     pos = cage.xyz if result is None else result["xyz"]
     s, c = np.sin(yaw), np.cos(yaw)
     t, d = np.sin(pitch), np.cos(pitch)
-    p = pos @ np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ np.array([[1,0,0],[0,d,t],[0,-t,d]])
+    rotation = np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ np.array([[1,0,0],[0,d,t],[0,-t,d]])
+    p = pos @ rotation
     zoom = .435*min(w, h)/np.linalg.norm(pos, axis=1).max()
     xy = p[:, :2]*zoom + [w/2, h/2]
     pts = [tuple(row) for row in xy.round().astype(int)]
@@ -60,7 +64,28 @@ def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=Fals
         for i in face:
             x, y = pts[i]
             image.paste(ball, (x-radius, y-radius), ball)
+    if axes:
+        values, directions = principal_axes(pos-pos.mean(axis=0))
+        origin = np.array([w/2, h/2])
+        for i, color in enumerate(AXIS_COLORS):
+            if not unique_axis(values, i):
+                continue
+            length = .42*min(w, h)*np.sqrt(values[i]/values[0])
+            delta = length*(directions[i] @ rotation)[:2]
+            ends = [tuple(origin-delta), tuple(origin+delta)]
+            draw.line(ends, fill="white", width=5*scale)
+            draw.line(ends, fill=color, width=3*scale)
+            for x, y in ends:
+                r = 5*scale
+                draw.ellipse((x-r, y-r, x+r, y+r), fill=color, outline="white", width=scale)
     return image.resize(size, Image.Resampling.LANCZOS)
+
+
+AXIS_COLORS = ("#00689a", "#8d287a", "#007052")
+
+
+def unique_axis(values, i):
+    return all(abs(values[i]-v) > 1e-5*values[0] for j, v in enumerate(values) if i != j)
 
 
 def diffusion_label(fit):

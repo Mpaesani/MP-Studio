@@ -1,6 +1,7 @@
 """MP Studio desktop application and CLI."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import os
 from pathlib import Path
 import subprocess
@@ -12,7 +13,8 @@ from PIL import ImageTk
 
 from cage import CATALOG, build
 from engine import export, simulate, executable, VERSION
-from render import particle, chart, save_images, ACCENT, INK
+from properties import properties, principal_axes
+from render import particle, chart, save_images, ACCENT, INK, AXIS_COLORS, unique_axis
 
 ROOT = Path(__file__).resolve().parent
 BG, MUTED, LINE, WHITE = "#f6f3ef", "#665f5b", "#e9dfd6", "#ffffff"
@@ -38,6 +40,122 @@ def mount(canvas, image):
                         image=canvas.photo, anchor="center")
 
 
+@lru_cache(maxsize=24)
+def candidate(n, variant):
+    cage = build(n, variant)
+    return cage, properties(cage)
+
+
+def compare(n):
+    return {i: candidate(n, i)[1] for i in range(1, len(CATALOG[n])+1)}
+
+
+class PropertyPanel:
+    metrics = [
+        ("Rg_sigma", "Rg  (σ)"), ("mesh_sphericity", "Sphericity Ψ · mesh"),
+        ("asphericity", "Asphericity"), ("acylindricity", "Acylindricity"),
+        ("rms1_sigma", "Axis 1 · RMS  (σ)"), ("rms2_sigma", "Axis 2 · RMS  (σ)"),
+        ("rms3_sigma", "Axis 3 · RMS  (σ)"), ("area_sigma2", "Mesh area  (σ²)"),
+        ("volume_sigma3", "Mesh volume  (σ³)")]
+
+    def __init__(self, parent, select):
+        self.select = select
+        self.rows = {}
+        self.n = None
+        self.frame = tk.Frame(parent, bg=WHITE, padx=14, pady=10)
+        head = tk.Frame(self.frame, bg=WHITE)
+        head.pack(fill="x")
+        for i, caption in enumerate(("Ideal point group", "Pentagon pairs")):
+            label(head, caption, 12, color=MUTED).grid(row=0, column=i, sticky="w")
+            head.columnconfigure(i, weight=1)
+        self.group = label(head, "", 15, True, ACCENT)
+        self.group.grid(row=1, column=0, sticky="w")
+        self.pairs = label(head, "", 15, True)
+        self.pairs.grid(row=1, column=1, sticky="w")
+        tk.Frame(self.frame, height=1, bg=LINE).pack(fill="x", pady=7)
+        grid = tk.Frame(self.frame, bg=WHITE)
+        grid.pack(fill="x", expand=True)
+        self.cells = {}
+        for i, title in enumerate(("Geometry", "Initial", "Run mean ± SD")):
+            grid.columnconfigure(i, weight=1)
+            label(grid, title, 12, True, MUTED).grid(row=0, column=i, sticky="e" if i else "w")
+        for j, (key, caption) in enumerate(self.metrics, 1):
+            color = AXIS_COLORS[j-5] if 5 <= j <= 7 else INK
+            label(grid, caption, 13, color=color).grid(row=j, column=0, sticky="w", pady=1)
+            self.cells[key] = label(grid, "", 13, True), label(grid, "—", 13)
+            for i, cell in enumerate(self.cells[key], 1):
+                cell.grid(row=j, column=i, sticky="e")
+        tk.Frame(self.frame, height=1, bg=LINE).pack(fill="x", pady=7)
+        header = tk.Frame(self.frame, bg=WHITE)
+        header.pack(fill="x")
+        self.caption = label(header, "", 15, True)
+        self.caption.pack(side="left")
+        self.rank = ttk.Combobox(header, state="readonly", width=16, font=("Segoe UI", -12),
+                                 values=["Pairs first", "Highest Ψ", "Lowest asphericity"])
+        self.rank.current(0)
+        self.rank.pack(side="right")
+        self.rank.bind("<<ComboboxSelected>>", self.rank_rows)
+        self.hint = label(self.frame, "", 12, color=MUTED)
+        self.hint.pack(anchor="w", pady=(3, 5))
+        self.table = tk.Frame(self.frame, bg=WHITE)
+        self.table.pack(fill="x")
+        for i, title in enumerate(("ID", "Group", "Pairs", "Ψ", "Asphericity")):
+            self.table.columnconfigure(i, weight=1)
+            label(self.table, title, 12, True, MUTED).grid(row=0, column=i, pady=(0, 3))
+
+    def update(self, cage, props):
+        self.variant = cage.variant
+        order = props["group_order"]
+        self.group.configure(text=f"{props['point_group']}  ·  {order} operation{'s' if order != 1 else ''}")
+        ipr = "IPR met" if props["isolated_pentagon_rule"] else "IPR unmet"
+        self.pairs.configure(text=f"{props['pentagon_pairs']}  ·  {ipr}")
+        for key, (initial, run) in self.cells.items():
+            digits = 2 if key in ("area_sigma2", "volume_sigma3") else 4
+            initial.configure(text=f"{props['initial'][key]:.{digits}f}")
+            value = "—"
+            if "mean" in props:
+                value = f"{props['mean'][key]:.{digits}f} ± {props['sd_time'][key]:.{digits}f}"
+            run.configure(text=value)
+        if self.n != cage.n:
+            self.n = cage.n
+            self.rows = {}
+            self.caption.configure(text=f"MP{self.n} isomers")
+        self.rank_rows()
+
+    def rank_rows(self, event=None):
+        for widget in self.table.grid_slaves():
+            if int(widget.grid_info()["row"]):
+                widget.destroy()
+        if not self.rows:
+            self.hint.configure(text="Building catalogue previews…")
+            return
+        mode = self.rank.current()
+        self.hint.configure(text=["Fewest pairs, then highest Ψ", "Highest mesh sphericity",
+                                  "Lowest asphericity"][mode] + "  ·  Select a preview")
+        if len(self.rows) == 1:
+            self.hint.configure(text="One preview in the catalogue for this size")
+
+        def score(i):
+            props = self.rows[i]
+            shape = props["initial"]
+            return ((props["pentagon_pairs"], -shape["mesh_sphericity"]),
+                    -shape["mesh_sphericity"], shape["asphericity"])[mode]
+
+        self.ranking = sorted(self.rows, key=score)
+        for j, i in enumerate(self.ranking, 1):
+            p = self.rows[i]
+            shape = p["initial"]
+            values = [f"{i:02d}", p["point_group"], str(p["pentagon_pairs"]),
+                      f"{shape['mesh_sphericity']:.4f}", f"{shape['asphericity']:.4f}"]
+            current = i == self.variant
+            for k, value in enumerate(values):
+                cell = label(self.table, value, 13, current, ACCENT if current else INK,
+                             cursor="hand2")
+                cell.configure(bg="#ffead2" if current else (BG if j % 2 == 0 else WHITE))
+                cell.grid(row=j, column=k, sticky="ew", ipady=2)
+                cell.bind("<Button-1>", lambda event, v=i: self.select(v))
+
+
 class Studio:
     def __init__(self, root):
         self.root = root
@@ -51,6 +169,8 @@ class Studio:
         self.busy = False
         self.yaw, self.pitch = .25, -.30
         self.heat = tk.BooleanVar(value=False)
+        self.axes = tk.BooleanVar(value=False)
+        self.comparison = None
         self.path = ROOT / "runs"
         self.charts = {}
         self.resize = None
@@ -74,7 +194,7 @@ class Studio:
         body.columnconfigure(1, weight=6, minsize=330)
         body.columnconfigure(2, weight=5, minsize=350)
         body.rowconfigure(0, weight=1)
-        sidebar = tk.Frame(body, bg=WHITE, padx=19, pady=17)
+        sidebar = tk.Frame(body, bg=WHITE, padx=19, pady=12)
         sidebar.grid(row=0, column=0, sticky="nsew")
         label(sidebar, "Particle setup", 18, True).pack(anchor="w")
         self.n = self.control(sidebar, "Nodes", "52", sorted(CATALOG))
@@ -86,7 +206,7 @@ class Studio:
         self.v.bind("<Return>", self.preview)
         label(sidebar, "20 or even 24–240", 12, color=MUTED).pack(anchor="w", pady=4)
         self.action(sidebar, "Build preview", self.preview)
-        tk.Frame(sidebar, height=1, bg=LINE).pack(fill="x", pady=16)
+        tk.Frame(sidebar, height=1, bg=LINE).pack(fill="x", pady=10)
         label(sidebar, "Quick run", 18, True).pack(anchor="w")
         self.steps = self.control(sidebar, "Steps", "20000", [5000, 20000, 50000, 100000])
         self.temp = self.control(sidebar, "Temperature", "1.0")
@@ -96,7 +216,7 @@ class Studio:
         self.action(sidebar, "Run & analyze", lambda: self.start(True), True)
         self.action(sidebar, "Export inputs", lambda: self.start(False))
         dest = label(sidebar, "Change output location…", 12, True, ACCENT, cursor="hand2")
-        dest.pack(pady=(10, 0))
+        dest.pack(pady=(6, 0))
         dest.bind("<Button-1>", self.choose_path)
 
         main = tk.Frame(body, bg=WHITE, padx=14, pady=16)
@@ -114,10 +234,15 @@ class Studio:
         self.stats = label(main, "", 13, True, ACCENT, justify="center")
         self.stats.pack(side="bottom", pady=(12, 0))
         tk.Frame(main, height=1, bg=LINE).pack(side="bottom", fill="x", pady=(13, 0))
-        self.legend = label(main, "", 13, color=INK)
+        self.legend = label(main, "", 13, color=INK, height=2)
         self.legend.pack(side="bottom")
-        label(main, "Drag to rotate   ·   Double-click to reset", 12, color=MUTED).pack(
-            side="bottom", pady=(0, 10))
+        tools = tk.Frame(main, bg=WHITE)
+        tools.pack(side="bottom", fill="x", pady=(0, 8))
+        label(tools, "Drag to rotate  ·  Double-click to reset", 12, color=MUTED).pack(side="left")
+        self.axes_button = tk.Checkbutton(tools, text="Axes", bg=WHITE, activebackground=WHITE,
+                                          fg=INK, font=("Segoe UI", -13), command=self.draw,
+                                          variable=self.axes, cursor="hand2")
+        self.axes_button.pack(side="right")
         self.view = tk.Canvas(main, bg=WHITE, width=1, height=1, highlightthickness=0, cursor="fleur")
         self.view.pack(fill="both", expand=True)
         self.view.bind("<ButtonPress-1>", self.begin_drag)
@@ -126,10 +251,24 @@ class Studio:
 
         right = tk.Frame(body, bg=BG)
         right.grid(row=0, column=2, sticky="nsew")
+        nav = tk.Frame(right, bg=WHITE)
+        nav.pack(fill="x", pady=(0, 3))
+        self.tabs = []
+        for i, title in enumerate(("Particle Properties", "Run plots")):
+            tab = button(nav, title, lambda idx=i: self.switch(idx))
+            tab.pack(side="left", fill="x", expand=True)
+            self.tabs.append(tab)
+        pages = tk.Frame(right, bg=BG, width=1, height=1)
+        pages.pack(fill="both", expand=True)
+        self.panel = PropertyPanel(pages, self.select_isomer)
+        plots = tk.Frame(pages, bg=BG)
+        self.pages = [self.panel.frame, plots]
+        for page in self.pages:
+            page.place(relwidth=1, relheight=1)
         for key, title, caption in [
                 ("msd", "Center-of-mass MSD", "Unwrapped coordinates  ·  multiple time origins"),
                 ("histogram", "Bond energy distribution", "One time average per bond  ·  FENE + WCA")]:
-            panel = tk.Frame(right, bg=WHITE, padx=12, pady=12)
+            panel = tk.Frame(plots, bg=WHITE, padx=12, pady=12)
             panel.pack(fill="both", expand=True, pady=(0, 12 if key == "msd" else 0))
             label(panel, title, 16, True).pack(anchor="w")
             subtitle = label(panel, caption, 12, color=MUTED)
@@ -143,20 +282,45 @@ class Studio:
         root.bind("<Configure>", self.schedule)
         self.preview()
 
+    def switch(self, idx):
+        self.pages[idx].tkraise()
+        for i, tab in enumerate(self.tabs):
+            tab.configure(bg=ACCENT if i == idx else WHITE, fg=WHITE if i == idx else MUTED)
+
+    def select_isomer(self, variant):
+        if self.busy or variant == self.cage.variant:
+            return
+        self.n.set(self.cage.n)
+        self.v.set(variant)
+        self.preview()
+
+    def finish_comparison(self, job):
+        if job is not self.comparison:
+            return
+        if not job.done():
+            self.root.after(70, self.finish_comparison, job)
+            return
+        try:
+            self.panel.rows = job.result()
+            self.panel.rank_rows()
+        except Exception as exc:
+            self.panel.hint.configure(text=f"Comparison failed · {str(exc)[:32]}")
+
     def control(self, parent, title, value, options=None):
         row = tk.Frame(parent, bg=WHITE)
-        row.pack(fill="x", pady=(9, 0))
+        row.pack(fill="x", pady=(6, 0))
         label(row, title, 13).pack(side="left", padx=(0, 12))
         widget = ttk.Combobox(row, width=10, values=options, font=("Segoe UI", -14)) if options else ttk.Entry(
             row, width=12, font=("Segoe UI", -14))
         widget.insert(0, value)
-        widget.pack(side="right", ipady=3)
+        widget.pack(side="right", ipady=2)
         self.inputs.append(widget)
         return widget
 
     def action(self, parent, title, fn, primary=False):
         b = button(parent, title, fn, primary)
-        b.pack(fill="x", pady=(8, 0))
+        b.configure(pady=5)
+        b.pack(fill="x", pady=(6, 0))
         self.inputs.append(b)
 
     def update_variants(self, event=None):
@@ -174,17 +338,25 @@ class Studio:
             return False
         try:
             n, variant = int(self.n.get()), int(self.v.get())
-            cage = build(n, variant)
+            cage, props = candidate(n, variant)
         except ValueError as exc:
             self.status.configure(text=str(exc), fg="#aa402e")
             return False
         self.v.configure(values=list(range(1, len(CATALOG[n])+1)))
         self.cage, self.result = cage, None
+        changed = n != self.panel.n
+        self.panel.update(cage, props)
+        self.switch(0)
+        if changed:
+            if self.comparison:
+                self.comparison.cancel()
+            self.comparison = self.pool.submit(compare, n)
+            self.finish_comparison(self.comparison)
         self.msd_caption.configure(text=self.default_caption)
         self.heat.set(False)
         self.toggle.configure(state="disabled")
         self.title.configure(text=f"MP{n}   /   {variant:02d}")
-        self.info.configure(text=f"{n} nodes    ·    {len(cage.edges)} bonds    ·    {cage.contacts} pentagon pairs")
+        self.info.configure(text=f"{n} nodes    ·    {len(cage.edges)} bonds    ·    Initial geometry")
         self.stats.configure(text="Topology verified\nClosed surface   ·   3 bonds per node")
         self.status.configure(text="Ready   /   Build a model or start a short LAMMPS check.", fg=ACCENT)
         self.redraw()
@@ -225,6 +397,9 @@ class Studio:
             self.error(exc)
             return
         summary = self.result["summary"]
+        self.panel.update(self.cage, summary["particle_properties"])
+        self.info.configure(text=f"{self.cage.n} nodes    ·    {len(self.cage.edges)} bonds    ·    Last frame")
+        self.switch(1)
         self.toggle.configure(state="normal")
         self.heat.set(True)
         fit = summary["diffusion_3d"]
@@ -268,12 +443,20 @@ class Studio:
         if not self.cage or min(w, h) < 20:
             return
         energy = self.heat.get() and self.result is not None
-        mount(self.view, particle(self.cage, self.result, self.yaw, self.pitch, (w, h), energy))
+        mount(self.view, particle(self.cage, self.result, self.yaw, self.pitch, (w, h),
+                                  energy, self.axes.get()))
         if energy:
             en = self.result["energy"]
             text = f"Violet   {en.min():.2f} ε     →     Gold   {en.max():.2f} ε"
         else:
             text = f"12 pentagons (apricot)     ·     {self.cage.n//2-10} hexagons (ivory)"
+        if self.axes.get():
+            pos = self.cage.xyz if self.result is None else self.result["xyz"]
+            values, _ = principal_axes(pos-pos.mean(axis=0))
+            count = sum(unique_axis(values, i) for i in range(3))
+            note = {0: "Equivalent axes · no unique direction", 1: "Only the unique axis is shown",
+                    3: "Principal axes · 1 blue   2 purple   3 green"}[count]
+            text += "\n" + note
         self.legend.configure(text=text)
 
     def begin_drag(self, event):
