@@ -1,7 +1,6 @@
 """MP Studio desktop application and CLI."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 import os
 from pathlib import Path
 import subprocess
@@ -11,9 +10,10 @@ from tkinter import ttk, filedialog, messagebox
 
 from PIL import ImageTk
 
-from cage import CATALOG, PREVIEWS, build, default_variant, representatives
+from cage import CATALOG, CENSUS, default_variant, representatives
 from engine import export, simulate, executable, VERSION
-from properties import properties, principal_axes
+from isomers import Library, candidate
+from properties import principal_axes
 from render import particle, chart, save_images, ACCENT, INK, AXIS_COLORS, unique_axis
 
 ROOT = Path(__file__).resolve().parent
@@ -38,15 +38,6 @@ def mount(canvas, image):
     canvas.delete("all")
     canvas.create_image(canvas.winfo_width()/2, canvas.winfo_height()/2,
                         image=canvas.photo, anchor="center")
-
-
-@lru_cache(maxsize=24)
-def candidate(n, variant):
-    cage = build(n, variant)
-    props = properties(cage)
-    if props["point_group"] != PREVIEWS[n][variant]["point_group"]:
-        raise ValueError("Symmetry mismatch. Check the catalogue files.")
-    return cage, props
 
 
 class PropertyPanel:
@@ -120,7 +111,7 @@ class PropertyPanel:
         if ids and int(ids[0]) != self.variant:
             self.select(int(ids[0]))
 
-    def update(self, cage, props):
+    def update(self, cage, props, rows):
         self.variant = cage.variant
         order = props["group_order"]
         self.group.configure(text=f"{props['point_group']}  ·  {order} operation{'s' if order != 1 else ''}")
@@ -134,8 +125,8 @@ class PropertyPanel:
                 value = f"{props['mean'][key]:.{digits}f} ± {props['sd_time'][key]:.{digits}f}"
             run.configure(text=value)
         self.n = cage.n
-        self.rows = PREVIEWS[cage.n]
-        self.caption.configure(text=f"{len(self.rows)} isomer{'s' if len(self.rows) != 1 else ''}")
+        self.rows = rows
+        self.caption.configure(text=f"{len(rows)} preview{'s' if len(rows) != 1 else ''}")
         self.rank_rows()
 
     def rank_rows(self, event=None):
@@ -173,6 +164,7 @@ class Studio:
         root.configure(bg=BG)
         root.option_add("*TCombobox*Listbox.font", "{Segoe UI} 10")
         self.pool = ThreadPoolExecutor(max_workers=1)
+        self.library = Library()
         self.folder = self.cage = self.result = None
         self.busy = False
         self.yaw, self.pitch = .25, -.30
@@ -206,13 +198,18 @@ class Studio:
         sidebar.grid(row=0, column=0, sticky="nsew")
         label(sidebar, "Particle setup", 18, True).pack(anchor="w")
         self.n = self.control(sidebar, "Nodes", "52", sorted(CATALOG))
-        self.v = self.control(sidebar, "Isomer", "1", [1, 2, 3, 4])
+        self.v = self.control(sidebar, "Isomer", str(default_variant(52)), list(self.library.rows(52)))
         self.n.bind("<<ComboboxSelected>>", self.update_variants)
         self.n.bind("<Return>", self.update_variants)
         self.n.bind("<FocusOut>", self.update_variants)
         self.v.bind("<<ComboboxSelected>>", self.preview)
         self.v.bind("<Return>", self.preview)
-        label(sidebar, "20 or even 24–240", 12, color=MUTED).pack(anchor="w", pady=4)
+        hint = tk.Frame(sidebar, bg=WHITE)
+        hint.pack(fill="x", pady=4)
+        label(hint, "20 or even 24–240", 12, color=MUTED).pack(side="left")
+        load = label(hint, "Open isomer…", 12, True, ACCENT, cursor="hand2")
+        load.pack(side="right")
+        load.bind("<Button-1>", self.restore)
         self.action(sidebar, "Build preview", self.preview)
         tk.Frame(sidebar, height=1, bg=LINE).pack(fill="x", pady=10)
         label(sidebar, "Quick run", 18, True).pack(anchor="w")
@@ -227,7 +224,7 @@ class Studio:
         dest.pack(pady=(6, 0))
         dest.bind("<Button-1>", self.choose_path)
 
-        main = tk.Frame(body, bg=WHITE, padx=14, pady=16)
+        main = tk.Frame(body, bg=WHITE, padx=14, pady=12)
         main.grid(row=0, column=1, sticky="nsew", padx=12)
         top = tk.Frame(main, bg=WHITE)
         top.pack(fill="x")
@@ -239,14 +236,20 @@ class Studio:
         self.toggle.pack(side="right")
         self.info = label(main, "", 13, color=MUTED)
         self.info.pack(anchor="w", pady=(5, 0))
-        self.stats = label(main, "", 13, True, ACCENT, justify="center")
-        self.stats.pack(side="bottom", pady=(5, 0))
+        strip = tk.Frame(main, bg=WHITE)
+        strip.pack(side="bottom", fill="x", pady=(6, 0))
+        self.possible = label(strip, "", 12, True, ACCENT, justify="left")
+        self.possible.pack(side="left")
+        self.generate_btn = button(strip, "Generate another isomer", self.generate)
+        self.generate_btn.configure(font=("Segoe UI", -12, "bold"), padx=7, pady=6,
+                                    disabledforeground=MUTED)
+        self.generate_btn.pack(side="right")
         self.groups = tk.Frame(main, bg=WHITE)
         self.groups.pack(side="bottom", fill="x", pady=(3, 0))
         self.group_caption = label(main, "", 13, True)
         self.group_caption.pack(side="bottom", anchor="w", pady=(5, 0))
         tk.Frame(main, height=1, bg=LINE).pack(side="bottom", fill="x", pady=(6, 0))
-        self.legend = label(main, "", 13, color=INK, height=2)
+        self.legend = label(main, "", 13, color=INK)
         self.legend.pack(side="bottom")
         tools = tk.Frame(main, bg=WHITE)
         tools.pack(side="bottom", fill="x")
@@ -313,8 +316,9 @@ class Studio:
     def show_groups(self, n, current):
         groups = representatives(n)
         count = len(groups)
-        coverage = "Full census" if n <= 72 else "Verified examples"
-        self.group_caption.configure(text=f"{count} point group{'s' if count != 1 else ''}   ·   {coverage}")
+        self.group_caption.configure(text=f"{count} point group{'s' if count != 1 else ''}   ·   Full census")
+        self.current_group = current
+        self.refresh_generation()
         for widget in self.group_buttons.values():
             widget.destroy()
         self.group_buttons.clear()
@@ -353,7 +357,7 @@ class Studio:
             return
         n = self.n.get().strip()
         if n.isdigit() and int(n) in CATALOG:
-            self.v.configure(values=list(range(1, len(CATALOG[int(n)])+1)))
+            self.v.configure(values=list(self.library.rows(int(n))))
             if self.cage is None or self.cage.n != int(n):
                 self.v.set(default_variant(int(n)))
                 self.preview()
@@ -363,13 +367,14 @@ class Studio:
             return False
         try:
             n, variant = int(self.n.get()), int(self.v.get())
-            cage, props = candidate(n, variant)
+            cage, props = self.library.get(n, variant)
         except ValueError as exc:
             self.status.configure(text=str(exc), fg="#aa402e")
             return False
-        self.v.configure(values=list(range(1, len(CATALOG[n])+1)))
+        rows = self.library.rows(n)
+        self.v.configure(values=list(rows))
         self.cage, self.result = cage, None
-        self.panel.update(cage, props)
+        self.panel.update(cage, props, rows)
         self.show_groups(n, props["point_group"])
         self.switch(0)
         self.msd_caption.configure(text=self.default_caption)
@@ -377,10 +382,72 @@ class Studio:
         self.toggle.configure(state="disabled")
         self.title.configure(text=f"MP{n}   /   {variant:02d}")
         self.info.configure(text=f"{n} nodes    ·    {len(cage.edges)} bonds    ·    Initial geometry")
-        self.stats.configure(text="Closed surface   ·   3 bonds per node")
         self.status.configure(text="Ready   /   Build a model or start a short LAMMPS check.", fg=ACCENT)
         self.redraw()
         return True
+
+    def refresh_generation(self):
+        n, group = self.cage.n, self.current_group
+        count = CENSUS[n][group]
+        loaded = len(self.library.loaded(n, group))
+        self.possible.configure(text=f"Possible isomers · {group}\n{count:,}")
+        caption = "Generate another isomer"
+        if count == 1:
+            caption = "Unique isomer"
+        elif loaded >= count:
+            caption = "All isomers loaded"
+        self.generate_btn.configure(text=caption, state="disabled" if self.busy or loaded >= count else "normal")
+
+    def set_busy(self, busy):
+        self.busy = busy
+        for widget in [*self.inputs, *self.group_buttons.values()]:
+            widget.configure(state="disabled" if busy else "normal")
+        self.refresh_generation()
+
+    def generate(self):
+        if self.busy:
+            return
+        if (self.n.get().strip(), self.v.get().strip()) != (str(self.cage.n), str(self.cage.variant)):
+            self.preview()
+            return
+        self.set_busy(True)
+        self.generate_btn.configure(text="Generating…")
+        self.status.configure(text=f"Building another MP{self.cage.n} in {self.current_group}…", fg=ACCENT)
+        self.job = self.pool.submit(self.library.another, self.cage.n, self.current_group, self.path)
+        self.root.after(50, self.finish_generation)
+
+    def finish_generation(self):
+        if not self.job.done():
+            self.root.after(50, self.finish_generation)
+            return
+        self.set_busy(False)
+        try:
+            cage, _ = self.job.result()
+        except Exception as exc:
+            self.error(exc)
+            return
+        self.select_isomer(cage.variant)
+        self.folder = self.path / "isomers"
+        self.open_btn.configure(state="normal")
+        self.status.configure(text=f"MP{cage.n} · {self.current_group} · {cage.variant:02d} saved in isomers   /   "
+                                   "Ready to export or run.")
+
+    def restore(self, event=None):
+        if self.busy:
+            return
+        folder = self.path / "isomers"
+        path = filedialog.askopenfilename(title="Open an isomer or model.json",
+                                          initialdir=folder if folder.is_dir() else self.path,
+                                          filetypes=[("MP Studio JSON", "*.json")])
+        if path:
+            try:
+                cage, _ = self.library.restore(path)
+            except (ValueError, OSError) as exc:
+                self.error(exc)
+                return
+            self.n.set(cage.n)
+            self.v.set(cage.variant)
+            self.preview()
 
     def start(self, run):
         if not self.preview():
@@ -396,9 +463,7 @@ class Studio:
         if not run:
             self.status.configure(text=f"Inputs exported   /   {self.folder.name}")
             return
-        self.busy = True
-        for widget in self.inputs:
-            widget.configure(state="disabled")
+        self.set_busy(True)
         self.status.configure(text="Running LAMMPS   /   Minimization, warm-up and sampling…")
         self.job = self.pool.submit(simulate, self.folder)
         self.root.after(100, self.finish)
@@ -407,9 +472,7 @@ class Studio:
         if not self.job.done():
             self.root.after(100, self.finish)
             return
-        self.busy = False
-        for widget in self.inputs:
-            widget.configure(state="normal")
+        self.set_busy(False)
         try:
             self.result = self.job.result()
             save_images(self.folder, self.cage, self.result)
@@ -417,8 +480,10 @@ class Studio:
             self.error(exc)
             return
         summary = self.result["summary"]
-        self.panel.update(self.cage, summary["particle_properties"])
-        self.info.configure(text=f"{self.cage.n} nodes    ·    {len(self.cage.edges)} bonds    ·    Last frame")
+        self.panel.update(self.cage, summary["particle_properties"], self.library.rows(self.cage.n))
+        self.info.configure(text=f"{self.cage.n} nodes   ·   {len(self.cage.edges)} bonds   ·   Last frame\n"
+                                 f"Mean Rg {summary['mean_rg']:.3f} σ   ·   Max bond {summary['max_bond']:.3f} σ\n"
+                                 f"Mean bond energy {summary['mean_bond_energy']:.3f} ε", justify="left")
         self.switch(1)
         self.toggle.configure(state="normal")
         self.heat.set(True)
@@ -426,8 +491,6 @@ class Studio:
         if fit["D_sigma2_per_tau"] is not None:
             self.msd_caption.configure(text=(
                 f"Dashed fit   {fit['start_tau']:.1f}–{fit['end_tau']:.1f} τ    ·    R² {fit['r2']:.3f}"))
-        self.stats.configure(text=f"Mean Rg   {summary['mean_rg']:.3f} σ     ·     Max bond   {summary['max_bond']:.3f} σ"
-                                  f"\nMean bond energy   {summary['mean_bond_energy']:.3f} ε")
         self.status.configure(text=f"{summary['status'].capitalize()}   /   {summary['frames']} frames   ·   {self.folder.name}",
                               fg="#a85214" if summary["warnings"] else ACCENT)
         self.redraw()
@@ -512,42 +575,64 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nodes", type=int, help="Build this size without opening the GUI")
     parser.add_argument("--isomer", type=int, help="Local catalogue ID")
-    parser.add_argument("--list-groups", action="store_true", help="List verified groups for this size")
+    parser.add_argument("--list-groups", action="store_true", help="List groups and exact isomer counts")
     parser.add_argument("--group", help="Select a point group, e.g. Ih or D3h")
+    parser.add_argument("--generate", action="store_true", help="Generate another isomer in --group")
+    parser.add_argument("--generation-seed", type=int, help="Optional search seed, independent of MD")
+    parser.add_argument("--from-model", type=Path, help="Rebuild a saved isomer or model.json")
     parser.add_argument("--steps", type=int, default=20000)
     parser.add_argument("--temp", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=198098)
     parser.add_argument("--output", type=Path, default=ROOT / "runs")
     parser.add_argument("--run", action="store_true", help="Run LAMMPS after CLI export")
     args = parser.parse_args()
-    if args.nodes is None:
+    if args.generation_seed is not None and not args.generate:
+        parser.error("--generation-seed needs --generate")
+    if args.from_model:
+        if any((args.nodes is not None, args.isomer is not None, args.group, args.generate, args.list_groups)):
+            parser.error("--from-model supplies the size and topology")
+        try:
+            cage, _ = Library().restore(args.from_model)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+    elif args.nodes is None:
         if len(sys.argv) > 1:
             parser.error("--nodes is required for command-line mode")
         root = tk.Tk()
         Studio(root)
         root.mainloop()
+        return
     else:
         if args.nodes not in CATALOG:
             parser.error("Choose 20 or even N from 24 to 240")
         groups = representatives(args.nodes)
+        if args.generate and (not args.group or args.list_groups):
+            parser.error("Use --generate with --group and without --list-groups")
         if args.list_groups:
-            print("Full point-group census" if args.nodes <= 72 else "Verified examples (coverage may be partial)")
+            counts = CENSUS[args.nodes]
+            print(f"Full point-group census   MP{args.nodes}   {len(groups)} groups   {sum(counts.values()):,} isomers")
             for name, variant in groups.items():
-                print(f"{name:4}  --isomer {variant}")
+                print(f"{name:4}  {counts[name]:>14,}   --isomer {variant}")
             return
         if args.group and (args.group not in groups or args.isomer is not None):
             parser.error("Choose one group without --isomer. Available groups: " + ", ".join(groups))
         variant = groups[args.group] if args.group else args.isomer
         if variant is None:
             variant = default_variant(args.nodes)
-        cage, _ = candidate(args.nodes, variant)
-        folder = export(cage, args.output, args.steps, args.temp, args.seed)
-        print(folder, flush=True)
-        save_images(folder, cage)
-        if args.run:
-            result = simulate(folder)
-            save_images(folder, cage, result)
-            print(result["summary"])
+        try:
+            if args.generate:
+                cage, _ = Library().another(args.nodes, args.group, seed=args.generation_seed)
+            else:
+                cage, _ = candidate(args.nodes, variant)
+        except ValueError as exc:
+            parser.error(str(exc))
+    folder = export(cage, args.output, args.steps, args.temp, args.seed)
+    print(folder, flush=True)
+    save_images(folder, cage)
+    if args.run:
+        result = simulate(folder)
+        save_images(folder, cage, result)
+        print(result["summary"])
 
 
 if __name__ == "__main__":

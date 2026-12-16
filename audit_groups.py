@@ -7,7 +7,7 @@ This exhaustive check can take several minutes for the larger test sizes.
 import argparse
 from collections import Counter
 
-from cage import Cage, representatives
+from cage import CENSUS, Cage, representatives
 from properties import symmetry
 from spiral import triangulate
 
@@ -131,5 +131,5 @@ if __name__ == "__main__":
     groups = census(n)
     print(f"MP{n}  {sum(groups.values())} graphs  {len(groups)} groups")
     print(dict(sorted(groups.items())))
-    if set(groups) != set(representatives(n)):
+    if dict(groups) != CENSUS[n] or set(groups) != set(representatives(n)):
         raise SystemExit("Catalogue differs from census")

@@ -10,16 +10,18 @@ from zipfile import ZipFile
 import networkx as nx
 import numpy as np
 
-from cage import CATALOG, GROUPS, PREVIEWS, build, default_variant, representatives, topology
+from cage import CATALOG, CENSUS, GROUPS, PREVIEWS, build, default_variant, from_spiral, representatives, topology
 from engine import export, simulate, msd, executable, diffusion_3d
+from isomers import Library, indexed
 from properties import Mesh, automorphisms, properties
+from spiral import canonical
 
 
 class Tests(unittest.TestCase):
     def test_small_census(self):
         from audit_groups import census
         for n in (20, 24, 26, 28, 30, 32, 34, 36):
-            self.assertEqual(set(census(n)), set(representatives(n)))
+            self.assertEqual(dict(census(n)), CENSUS[n])
 
     def test_sizes(self):
         self.assertEqual(set(CATALOG), {20, *range(24, 241, 2)})
@@ -59,12 +61,81 @@ class Tests(unittest.TestCase):
         self.assertIn("D6h", groups[36])
         self.assertIn("D3h", groups[36])
         self.assertIn("C2v", groups[36])
-        self.assertGreaterEqual(len(groups[180]), 20)
+        self.assertEqual(len(groups[180]), 20)
+        self.assertEqual(CENSUS[180]["Ih"], 1)
+        self.assertEqual(CENSUS[180]["C1"], 79426654)
+        self.assertEqual(sum(CENSUS[180].values()), 79538751)
+        self.assertEqual(set(CENSUS), set(CATALOG))
+        self.assertEqual(sum(sum(row.values()) for row in CENSUS.values()), 14206467600)
         for n in (60, 80, 140, 180, 240):
             c = build(n, default_variant(n))
             self.assertEqual(properties(c)["point_group"], "I" if n == 140 else "Ih")
         for n in CATALOG:
             self.assertEqual(set(groups[n]), {row["point_group"] for row in PREVIEWS[n].values()})
+            self.assertEqual(list(groups[n]), list(CENSUS[n]))
+            if not {"I", "Ih"} & groups[n].keys():
+                def rank(i):
+                    row = PREVIEWS[n][i]
+                    return row["pentagon_pairs"], -row["initial"]["mesh_sphericity"], i
+                self.assertEqual(default_variant(n), min(PREVIEWS[n], key=rank))
+
+    def test_index(self):
+        library = Library()
+        for n in CENSUS if os.getenv("MP_FULL") else (30, 36, 60, 80, 100, 180, 240):
+            for group, total in CENSUS[n].items():
+                with self.subTest(n=n, group=group):
+                    known = library.known(n, group)
+                    self.assertEqual(len(known), len(library.loaded(n, group)))
+                    self.assertLessEqual(len(known), total)
+                    if group == "C1" and n > 80:
+                        continue
+                    codes = indexed(n, group)
+                    self.assertEqual(codes.shape, (total, 12))
+                    self.assertTrue(np.all(codes[:, 1:] > codes[:, :-1]))
+                    self.assertTrue(codes.min() >= 1 and codes.max() <= n//2+2)
+                    keys = codes.view("S12").ravel()
+                    self.assertTrue(np.all(keys[:-1] < keys[1:]))
+                    for code in known:
+                        self.assertIn(code, keys)
+
+    def test_exhaustion(self):
+        library = Library()
+        for n, group in [(30, "C2v"), (180, "Ih"), (180, "Td")]:
+            with self.assertRaises(ValueError):
+                library.another(n, group)
+        for n, group in [(36, "C1"), (52, "D2d"), (180, "D5d")]:
+            while len(library.loaded(n, group)) < CENSUS[n][group]:
+                cage, props = library.another(n, group, seed=42)
+                self.assertEqual(props["point_group"], group)
+                self.assertEqual(len(library.known(n, group)), len(library.loaded(n, group)))
+            with self.assertRaises(ValueError):
+                library.another(n, group)
+
+    def test_generated(self):
+        with tempfile.TemporaryDirectory() as root:
+            library = Library()
+            for n, group in [(60, "C1"), (180, "C1"), (240, "C1"), (240, "C2")]:
+                with self.subTest(n=n, group=group):
+                    count = len(library.rows(n))
+                    a, p = library.another(n, group, root, seed=17)
+                    self.assertEqual(p["point_group"], group)
+                    self.assertEqual(a.spiral, Library().another(n, group, seed=17)[0].spiral)
+                    self.assertEqual(bytes(a.spiral), canonical(n, tuple(a.spiral)))
+                    self.assertEqual(a.variant, count+1)
+                    saved, = Path(root, "isomers").glob(f"MP{n}_{group}_*.json")
+                    second, _ = library.another(n, group, seed=17)
+                    self.assertNotEqual(a.spiral, second.spiral)
+                    self.assertIs(library.restore(saved)[0], a)
+                    self.assertEqual(Library().restore(saved)[0].edges, a.edges)
+                    model = export(a, root)/"model.json"
+                    metadata = json.loads(model.read_text())
+                    self.assertEqual(metadata["possible_isomers"], CENSUS[n][group])
+                    self.assertEqual(metadata["generation_seed"], 17)
+                    self.assertEqual(Library().restore(model)[0].edges, a.edges)
+                    metadata["point_group"] = "Ih"
+                    saved.write_text(json.dumps(metadata))
+                    with self.assertRaises(ValueError):
+                        library.restore(saved)
 
     def test_symmetry(self):
         for n, i, name, order in [(20, 1, "Ih", 120), (24, 1, "D6d", 24),
@@ -82,6 +153,20 @@ class Tests(unittest.TestCase):
                     self.assertEqual(set(automorphisms(cage)), ref)
         self.assertEqual(build(20).contacts, 30)
         self.assertEqual(build(60, 2).contacts, 5)
+
+    def test_elongated_cages(self):
+        for n, group, spiral in [
+                (236, "D3h", [1, 2, 3, 5, 7, 9, 112, 114, 116, 118, 119, 120]),
+                (140, "Ci", [1, 2, 3, 5, 14, 31, 46, 57, 69, 70, 71, 72])]:
+            cage = from_spiral(n, 0, spiral)
+            self.assertEqual(properties(cage)["point_group"], group)
+            distances = np.linalg.norm(cage.xyz[:, None] - cage.xyz[None, :], axis=2)
+            i, j = np.array(cage.edges).T
+            self.assertLess(distances[i, j].max(), 1.6)
+            self.assertGreaterEqual(distances[i, j].min(), 1.1)
+            distances[i, j] = distances[j, i] = np.inf
+            np.fill_diagonal(distances, np.inf)
+            self.assertGreaterEqual(distances.min(), 1.9)
 
     def test_geometry(self):
         cube = np.array([[-1,-1,-1], [1,-1,-1], [1,1,-1], [-1,1,-1],
@@ -201,9 +286,12 @@ class Tests(unittest.TestCase):
                 app.update_variants()
                 root.update()
                 self.assertEqual(set(app.group_buttons), set(representatives(n)))
-                self.assertIn("Verified examples", app.group_caption.cget("text"))
+                self.assertIn("Full census", app.group_caption.cget("text"))
+                self.assertEqual(app.generate_btn.cget("state"), "disabled")
                 self.assertEqual(app.cage.variant, default_variant(n))
                 self.assertGreater(app.view.winfo_height(), 180)
+                for widget in (app.possible, app.generate_btn, app.info):
+                    self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
                 for chip in app.group_buttons.values():
                     self.assertTrue(chip.winfo_ismapped())
                     self.assertGreaterEqual(chip.winfo_width(), chip.winfo_reqwidth())
@@ -212,6 +300,38 @@ class Tests(unittest.TestCase):
                 self.assertEqual(app.cage.variant, representatives(n)["D2"])
                 self.assertEqual(app.panel.table.selection(), (str(app.cage.variant),))
                 self.assertIn("D2 ", app.panel.group.cget("text"))
+            app.n.set(180)
+            app.update_variants()
+            app.group_buttons["C1"].invoke()
+            self.assertIn("79,426,654", app.possible.cget("text"))
+            app.generate_btn.invoke()
+            self.assertTrue(app.busy)
+            self.assertEqual(app.generate_btn.cget("state"), "disabled")
+            deadline = time.monotonic()+30
+            while app.busy and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.025)
+            self.assertFalse(app.busy)
+            generated = app.cage
+            self.assertEqual(generated.variant, len(CATALOG[180])+1)
+            self.assertEqual(app.current_group, "C1")
+            self.assertIsNone(app.result)
+            app.group_buttons["Ih"].invoke()
+            app.select_isomer(generated.variant)
+            self.assertIs(app.cage, generated)
+            app.start(False)
+            self.assertEqual(json.loads((app.folder/"model.json").read_text())["pentagon_indices"],
+                             generated.spiral)
+            app.n.set(36)
+            app.update_variants()
+            app.group_buttons["C1"].invoke()
+            app.generate_btn.invoke()
+            deadline = time.monotonic()+10
+            while app.busy and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.025)
+            self.assertEqual(app.generate_btn.cget("text"), "All isomers loaded")
+            self.assertEqual(app.generate_btn.cget("state"), "disabled")
             app.n.set(100)
             app.update_variants()
             self.assertEqual([i for i in app.panel.ranking if i<=4], [1, 2, 3, 4])

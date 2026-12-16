@@ -9,9 +9,10 @@ import tempfile
 
 import numpy as np
 
+from cage import CENSUS
 from properties import Mesh, properties
 
-VERSION = "0.4"
+VERSION = "0.5"
 DT = 0.002
 WARMUP = 5000
 STRIDE = 50
@@ -80,6 +81,9 @@ write_data relaxed.data
                 particle_properties=properties(cage),
                 dt=DT, temperature=temp, damping=DAMP, velocity_seed=seed,
                 langevin_seed=seed+1, warmup=WARMUP, steps=steps, stride=STRIDE)
+    group = meta["particle_properties"]["point_group"]
+    meta.update(point_group=group, possible_isomers=CENSUS[cage.n][group],
+                source=cage.source, generation_seed=cage.generation_seed)
     (folder / "model.json").write_text(json.dumps(meta, indent=2))
     return folder
 

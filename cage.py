@@ -1,12 +1,15 @@
 """Validate the primal graph independently, then embed and regularize its faces."""
 from collections import Counter
+import csv
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from typing import Optional
 
 import networkx as nx
 import numpy as np
 from scipy.optimize import minimize
+from scipy.sparse.csgraph import shortest_path
 from scipy.spatial.distance import pdist, squareform
 
 from spiral import triangulate
@@ -36,18 +39,38 @@ GROUPS = ("Ih", "I", "Th", "Td", "D6h", "D6d", "D5h", "D5d", "T", "D6",
           "D2", "C2h", "C2v", "S4", "C3", "C2", "Cs", "Ci", "C1")
 
 
+def load_census():
+    counts = {}
+    with Path(__file__).with_name("census.csv").open(newline="") as stream:
+        for row in csv.DictReader(stream):
+            per_group = {g: int(row[g]) for g in GROUPS if int(row[g])}
+            if len(per_group) != int(row["groups"]) or sum(per_group.values()) != int(row["graphs"]):
+                raise ValueError(f"Inconsistent census for MP{row['N']}")
+            counts[int(row["N"])] = per_group
+    return counts
+
+
+CENSUS = load_census()
+
+
+def preview_score(record):
+    return record["pentagon_pairs"], -record["initial"]["mesh_sphericity"]
+
+
 def representatives(n):
     rows = PREVIEWS[n]
     best = {}
-    for i in sorted(rows, key=lambda i: (rows[i]["pentagon_pairs"],
-                                         -rows[i]["initial"]["mesh_sphericity"])):
+    for i in sorted(rows, key=lambda i: preview_score(rows[i])):
         best.setdefault(rows[i]["point_group"], i)
     return {g: best[g] for g in GROUPS if g in best}
 
 
 def default_variant(n):
     reps = representatives(n)
-    return reps.get("Ih", reps.get("I", 1))
+    for name in ("Ih", "I"):
+        if name in reps:
+            return reps[name]
+    return min(reps.values(), key=lambda i: (preview_score(PREVIEWS[n][i]), i))
 
 
 @dataclass
@@ -58,6 +81,8 @@ class Cage:
     edges: list
     faces: list
     xyz: np.ndarray
+    source: str = "catalogue"
+    generation_seed: Optional[int] = None
 
     @property
     def contacts(self):
@@ -138,6 +163,33 @@ def embed(graph, faces):
             return regularize(graph, faces, xyz)
         except ValueError:
             continue
+    return distance_embedding(graph, faces)
+
+
+def distance_embedding(graph, faces):
+    """Fallback for elongated cages with mixed axial and transverse modes.
+
+    Classical multidimensional scaling of graph distances gives a second
+    initial guess. Keep the same polygon fit and all distance safeguards.
+    """
+    n = len(graph)
+    paths = shortest_path(nx.to_numpy_array(graph, range(n)), directed=False, unweighted=True)
+    squared = paths**2
+    means = squared.mean(axis=1)
+    gram = -.5*(squared - means[:, None] - means[None, :] + means.mean())
+    values, vectors = np.linalg.eigh(gram)
+    basis = vectors[:, -3:]
+    coords = basis * np.sqrt(values[-3:].clip(min=0))
+    norms = np.linalg.norm(basis, axis=1, keepdims=True)
+    u, v = np.array(list(graph.edges)).T
+    radius = np.sqrt(n * 3*np.sqrt(3) / (16*np.pi))
+    for guess in (coords, coords / np.maximum(norms, 1e-12)):
+        length = np.linalg.norm(guess[u] - guess[v], axis=1).mean()
+        if length > 1e-12:
+            try:
+                return regularize(graph, faces, guess / (length * radius))
+            except ValueError:
+                continue
     raise ValueError("Unsafe starting distances. Choose another isomer.")
 
 
@@ -184,7 +236,14 @@ def regularize(graph, faces, xyz):
 def build(n=52, variant=1):
     if n not in CATALOG or not 1 <= variant <= len(CATALOG[n]):
         raise ValueError("Choose 20 or even N from 24 to 240 and an available isomer.")
-    spiral = CATALOG[n][variant-1]
+    return from_spiral(n, variant, CATALOG[n][variant-1], "catalogue")
+
+
+def from_spiral(n, variant, spiral, source="import", generation_seed=None):
+    if (type(n) is not int or n not in CATALOG or not isinstance(spiral, list)
+            or len(spiral) != 12 or any(type(i) is not int for i in spiral)
+            or spiral != sorted(spiral)):
+        raise ValueError("Invalid size or pentagon indices")
     graph, faces = topology(n, spiral)
     edges = sorted(tuple(sorted(e)) for e in graph.edges)
-    return Cage(n, variant, spiral, edges, faces, embed(graph, faces))
+    return Cage(n, variant, spiral, edges, faces, embed(graph, faces), source, generation_seed)

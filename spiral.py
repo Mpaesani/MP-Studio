@@ -1,4 +1,5 @@
 """Construct a fullerene as the dual of an oriented spherical triangulation."""
+from functools import lru_cache
 
 
 def triangulate(sizes):
@@ -30,3 +31,48 @@ def triangulate(sizes):
         return None
     triangles.extend((a, b, len(sizes) - 1) for a, b in zip(rim, rim[1:] + rim[:1]))
     return triangles
+
+
+@lru_cache(maxsize=4096)
+def canonical(n, pent):
+    """Least face spiral in either orientation, invariant under relabeling.
+
+    Every directed start and both senses are forced by the rotation system.
+    Any pentagon start precedes all hexagon starts, so try hexagons only
+    when no pentagon start works. A closing code reconstructs a unique map.
+    """
+    sizes = [5 if i+1 in pent else 6 for i in range(n//2+2)]
+    triangles = triangulate(sizes)
+    if not triangles:
+        raise ValueError("Face spiral does not close")
+    turn = {(a, b): c for t in triangles for a, b, c in (t, t[1:]+t[:1], t[2:]+t[:2])}
+    for degree in (5, 6):
+        best = None
+        for _ in range(2):
+            for u, v in turn:
+                if sizes[u] != degree:
+                    continue
+                rim = [u, v, turn[v, u]]
+                used = set(rim)
+                code = [i for i, x in enumerate(rim, 1) if sizes[x] == 5]
+                while len(used) < len(sizes):
+                    x = turn[rim[-1], rim[0]]
+                    if x in used:
+                        break
+                    used.add(x)
+                    if sizes[x] == 5:
+                        code.append(len(used))
+                        if best and code > best[:len(code)]:
+                            break
+                    while len(rim) > 2 and turn[rim[0], rim[1]] == x:
+                        rim.pop(0)
+                    while len(rim) > 2 and turn[rim[-2], rim[-1]] == x:
+                        rim.pop()
+                    rim.append(x)
+                else:
+                    if best is None or code < best:
+                        best = code
+            turn = {(b, a): c for (a, b), c in turn.items()}
+        if best:
+            return bytes(best)
+    raise ValueError("Unable to recover the input spiral")
