@@ -7,63 +7,100 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.colors import LinearSegmentedColormap
 
-from properties import principal_axes
+from properties import principal_axes, radial_distances
 
 HEAT = LinearSegmentedColormap.from_list("MP", ["#362051", "#902854", "#d74a26", "#f69014", "#ffcb4d"])
 ACCENT = "#b64906"
 INK = "#262734"
+VIEWS = ("Original MP", "Pentagons", "Radial distance", "Equivalent faces", "Symmetry axes")
+RADIAL = LinearSegmentedColormap.from_list("radius", ["#126182", "#57bbbf", "#ffe4a3", "#ec812a", "#a52b11"])
 
 
-@lru_cache(maxsize=64)
-def bead(radius):
+@lru_cache(maxsize=512)
+def bead(radius, tint=None):
     y, x = np.mgrid[-radius:radius+1, -radius:radius+1] / radius
     rho = x*x+y*y
     z = np.sqrt(np.clip(1-rho, 0, 1))
     brightness = np.clip(-.44*x-.62*y+.63*z, 0, 1)
     rgb = np.array([145, 75, 4]) + brightness[..., None]*[108, 91, 4]
     rgb += np.exp(-((x+.27)**2+(y+.37)**2)*10)[..., None]*[25, 38, 99]
+    if tint is not None:
+        rgb = (.64+.41*brightness[..., None])*np.asarray(tint)
+        rgb += np.exp(-((x+.27)**2+(y+.37)**2)*12)[..., None]*65
     return Image.fromarray(np.dstack((rgb.clip(0, 255), (rho <= 1)*255)).astype("uint8"))
 
 
 def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=False,
-             axes=False):
+             axes=False, *, mode="Original MP", family=(), selected=None,
+             poles=(), hit_map=None):
     scale = 2
     w, h = [int(x*scale) for x in size]
     image = Image.new("RGB", (w, h), "white")
     draw = ImageDraw.Draw(image)
     pos = cage.xyz if result is None else result["xyz"]
+    pos = pos - pos.mean(axis=0)
     s, c = np.sin(yaw), np.cos(yaw)
     t, d = np.sin(pitch), np.cos(pitch)
     rotation = np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ np.array([[1,0,0],[0,d,t],[0,-t,d]])
     p = pos @ rotation
-    zoom = .435*min(w, h)/np.linalg.norm(pos, axis=1).max()
+    extent = np.linalg.norm(pos, axis=1).max()
+    zoom = (.38 if poles else .435)*min(w, h)/extent
     xy = p[:, :2]*zoom + [w/2, h/2]
     pts = [tuple(row) for row in xy.round().astype(int)]
-    radius = max(4, round((.20 if heat else .31)*zoom))
+    radius = max(4, round((.20 if heat or mode in ("Equivalent faces", "Pentagons") else .31)*zoom))
     width = max(2, round(.17*zoom))
+    hits = ImageDraw.Draw(hit_map) if hit_map is not None else None
+    tints = None
+    if mode == "Radial distance":
+        radii = radial_distances(pos)
+        values = ((radii-radii.min())/np.ptp(radii) if np.ptp(radii) > 1e-8
+                  else np.full(len(radii), .5))
+        tints = RADIAL(values, bytes=True)[:, :3]
     if heat:
         en = result["energy"]
         values = (en-en.min()) / max(float(np.ptp(en)), 1e-10)
         colors = {e:tuple(rgb[:3]) for e, rgb in zip(cage.edges, HEAT(values, bytes=True))}
     # Draw polygon panels back to front. Repaint the rim and vertices of
     # each panel to hide back-facing edges without needing a GPU.
-    for face in sorted(cage.faces, key=lambda f: p[f, 2].mean()):
-        z = np.clip(p[face, 2].mean()/np.linalg.norm(p, axis=1).max(), 0, 1)
-        if heat:
+    for index, face in sorted(enumerate(cage.faces), key=lambda pair: p[pair[1], 2].mean()):
+        z = np.clip(p[face, 2].mean()/extent, 0, 1)
+        polygon = [pts[i] for i in face]
+        if hits is not None:
+            hits.polygon(polygon, fill=index+1)
+        if mode == "Equivalent faces":
+            base = ([13, 135, 145] if index == selected else [255, 164, 52] if index in family
+                    else [253, 227, 195] if len(face) == 5 else [240, 240, 243])
+        elif mode == "Pentagons":
+            base = [255, 142, 29] if len(face) == 5 else [243, 244, 246]
+        elif tints is not None:
+            base = 168 + .33*tints[face].mean(axis=0)
+        elif heat or mode == "Symmetry axes":
             base = [246, 245, 248]
         else:
             base = [255, 202, 128] if len(face) == 5 else [255, 248, 231]
         color = tuple(int(x*(.87+.13*z)) for x in base)
-        draw.polygon([pts[i] for i in face], fill=color)
+        draw.polygon(polygon, fill=color)
         for i, j in zip(face, face[1:]+face[:1]):
             col = colors[min(i,j), max(i,j)] if heat else (93, 92, 99)
             draw.line([pts[i], pts[j]], fill=col, width=width)
             if not heat:
                 draw.line([pts[i], pts[j]], fill=(187, 184, 181), width=max(1, width*2//3))
-        ball = bead(radius)
         for i in face:
+            ball = bead(radius, tuple(tints[i]) if tints is not None else None)
             x, y = pts[i]
             image.paste(ball, (x-radius, y-radius), ball)
+    if poles:
+        # The two map cells fixed by each rotation locate the ideal axis.
+        center = np.array([w/2, h/2])
+        for a, b in poles:
+            direction = p[list(a)].mean(axis=0) - p[list(b)].mean(axis=0)
+            delta = direction[:2] * (.46*min(w, h)/max(np.linalg.norm(direction), 1e-12))
+            ends = [tuple(center-delta), tuple(center+delta)]
+            draw.line(ends, fill="white", width=3*scale)
+            draw.line(ends, fill="#126182", width=scale)
+            for x, y in ends:
+                r = 3*scale
+                draw.ellipse((x-r, y-r, x+r, y+r), fill="#126182", outline="white", width=scale)
     if axes:
         values, directions = principal_axes(pos-pos.mean(axis=0))
         origin = np.array([w/2, h/2])
@@ -78,7 +115,11 @@ def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=Fals
             for x, y in ends:
                 r = 5*scale
                 draw.ellipse((x-r, y-r, x+r, y+r), fill=color, outline="white", width=scale)
-    return image.resize(size, Image.Resampling.LANCZOS)
+    image = image.resize(size, Image.Resampling.LANCZOS)
+    if tints is not None and np.ptp(radii) > 1e-8:
+        ramp = Image.fromarray(RADIAL(np.linspace(0, 1, 150)[None, :], bytes=True)[:, :, :3])
+        image.paste(ramp.resize((150, 5)), ((size[0]-150)//2, size[1]-6))
+    return image
 
 
 AXIS_COLORS = ("#00689a", "#8d287a", "#007052")

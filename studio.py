@@ -5,16 +5,18 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
-from cage import CATALOG, CENSUS, default_variant, representatives
+from cage import CATALOG, CENSUS, GROUPS, default_variant, representatives
 from engine import export, simulate, executable, VERSION
 from isomers import Library, candidate
-from properties import principal_axes
-from render import particle, chart, save_images, ACCENT, INK, AXIS_COLORS, unique_axis
+from explorer import Filters
+from properties import principal_axes, radial_distances, symmetry_features
+from render import particle, chart, save_images, ACCENT, INK, AXIS_COLORS, VIEWS, unique_axis
 
 ROOT = Path(__file__).resolve().parent
 BG, MUTED, LINE, WHITE = "#f6f3ef", "#665f5b", "#e9dfd6", "#ffffff"
@@ -155,6 +157,226 @@ class PropertyPanel:
         self.table.see(str(self.variant))
 
 
+class Finder:
+    """On-demand tab for filtering previews and sampling more at a fixed N."""
+    def __init__(self, parent, app):
+        self.app = app
+        self.frame = tk.Frame(parent, bg=WHITE, padx=12, pady=10)
+        self.fields, self.values = {}, {}
+        self.last_size = self.filters = None
+        self.stop = Event()
+        self.frame.bind("<Destroy>", lambda event: self.stop.set())
+        header = tk.Frame(self.frame, bg=WHITE)
+        header.pack(fill="x")
+        label(header, "Initial geometry", 16, True).pack(side="left")
+        self.clear = button(header, "Reset", self.reset)
+        self.clear.configure(font=("Segoe UI", -12, "bold"), pady=2, padx=9)
+        self.clear.pack(side="right")
+        grid = tk.Frame(self.frame, bg=WHITE)
+        grid.pack(fill="x", pady=(1, 8))
+        for i, (name, title, options) in enumerate((
+                ("nodes", "Nodes", ["All", *CATALOG]), ("group", "Group", ["Any", *GROUPS]),
+                ("ipr", "IPR", ["Any", "Yes", "No"]), ("psi", "Min Ψ", None),
+                ("asphericity", "Max asph.", None), ("pairs", "Exact pairs", None))):
+            row, col = divmod(i, 3)
+            grid.columnconfigure(col, weight=1, uniform="filters")
+            pad = (0, 6 if col < 2 else 0)
+            label(grid, title, 12, color=MUTED).grid(row=2*row, column=col, sticky="w", pady=(5, 1))
+            var = tk.StringVar(value=options[0] if options else "")
+            self.values[name] = var
+            opts = dict(textvariable=var, width=6, font=("Segoe UI", -13))
+            if options:
+                field = ttk.Combobox(grid, state="normal" if name == "nodes" else "readonly",
+                                     values=options, **opts)
+            else:
+                field = ttk.Entry(grid, **opts)
+            field.grid(row=2*row+1, column=col, sticky="ew", padx=pad, ipady=1)
+            self.fields[name] = field
+        self.pending = None
+        for var in self.values.values():
+            var.trace_add("write", self.schedule)
+        self.count = label(self.frame, "", 13, True, ACCENT)
+        self.count.pack(anchor="w", pady=(3, 5))
+        controls = tk.Frame(self.frame, bg=WHITE)
+        controls.pack(side="bottom", fill="x", pady=(6, 0))
+        self.search_btn = button(controls, "Explore new", self.start, True)
+        self.search_btn.configure(font=("Segoe UI", -13, "bold"), pady=5)
+        self.search_btn.pack(side="right")
+        label(controls, "Check up to", 12, color=MUTED).pack(side="left")
+        self.limit = ttk.Combobox(controls, width=4, values=[5, 10, 25, 50, 100],
+                                  state="readonly", font=("Segoe UI", -13))
+        self.limit.set(10)
+        self.limit.pack(side="left", padx=5)
+        self.note = label(self.frame, "", 12, color=MUTED, justify="left")
+        self.note.pack(side="bottom", anchor="w", pady=(7, 0))
+        area = tk.Frame(self.frame, bg=WHITE)
+        area.pack(fill="both", expand=True)
+        cols = ("MP", "ID", "Group", "Pairs", "Ψ", "Asph.")
+        self.table = ttk.Treeview(area, show="headings", columns=cols, selectmode="browse",
+                                  height=5, style="MP.Treeview")
+        for col, width in zip(cols, (34, 32, 48, 40, 58, 60)):
+            self.table.heading(col, text=col)
+            self.table.column(col, width=width, minwidth=26, anchor="center")
+        self.table.tag_configure("new", foreground=ACCENT, background="#fff4e6")
+        scroll = ttk.Scrollbar(area, orient="vertical", command=self.table.yview)
+        scroll.pack(side="right", fill="y")
+        self.table.configure(yscrollcommand=scroll.set)
+        self.table.pack(fill="both", expand=True)
+        self.table.bind("<<TreeviewSelect>>", self.pick)
+
+    def schedule(self, *_):
+        if self.pending is not None:
+            self.frame.after_cancel(self.pending)
+        self.pending = self.frame.after(120, self.refresh)
+
+    def activate(self):
+        if self.last_size != self.app.cage.n:
+            self.values["nodes"].set(self.app.cage.n)
+        self.last_size = self.app.cage.n
+        self.refresh()
+
+    def reset(self):
+        for key, value in zip(self.values, (self.app.cage.n, "Any", "Any", "", "", "")):
+            self.values[key].set(value)
+        self.refresh()
+
+    def refresh(self):
+        if self.pending is not None:
+            self.frame.after_cancel(self.pending)
+            self.pending = None
+        if self.app.busy:
+            return
+        size = self.values["nodes"].get().strip()
+        try:
+            groups = CENSUS.get(int(size), GROUPS)
+        except ValueError:
+            groups = GROUPS
+        choices = ["Any", *groups]
+        self.fields["group"].configure(values=choices)
+        if self.values["group"].get() not in choices:
+            self.values["group"].set("Any")
+        self.table.delete(*self.table.get_children())
+        try:
+            self.filters = Filters.parse(**{k: v.get() for k, v in self.values.items()})
+        except ValueError as exc:
+            self.filters = None
+            self.count.configure(text=str(exc))
+            self.note.configure(text="Leave a field empty to skip that filter.")
+            self.search_btn.configure(state="disabled")
+            return
+        rows = self.filters.previews(self.app.library)
+        for n, i, row in rows:
+            self.insert(n, i, row)
+        self.update_count()
+        available = self.filters.available(self.app.library)
+        self.search_btn.configure(state="normal" if available else "disabled")
+        if self.filters.nodes is None:
+            text = "Choose one size to explore new isomers."
+        elif not available:
+            text = "All isomers of this size and group are loaded."
+        else:
+            text = "Only matches are saved. No simulation runs."
+        self.note.configure(text=text)
+
+    def insert(self, n, i, row, new=False):
+        shape = row["initial"]
+        values = (n, f"{i:02d}", row["point_group"], row["pentagon_pairs"],
+                  f"{shape['mesh_sphericity']:.4f}", f"{shape['asphericity']:.4f}")
+        self.table.insert("", 0 if new else "end", iid=f"{n}-{i}", values=values,
+                          tags=("new",) if new else ())
+
+    def update_count(self):
+        count = len(self.table.get_children())
+        text = f"{count:,} matching preview{'s' if count != 1 else ''}   ·   Select a row"
+        self.count.configure(text=text if count else "No matching previews")
+
+    def pick(self, event=None):
+        selection = self.table.selection()
+        if not selection or self.app.busy:
+            return
+        n, i = map(int, selection[0].split("-"))
+        self.last_size = n
+        if (n, i) == (self.app.cage.n, self.app.cage.variant):
+            return
+        self.app.n.set(n)
+        self.app.v.set(i)
+        self.app.preview(keep_search=True)
+
+    def enable_fields(self, enabled):
+        for widget in [*self.fields.values(), self.limit, self.clear]:
+            locked = isinstance(widget, ttk.Combobox) and widget is not self.fields["nodes"]
+            state = "readonly" if locked else "normal"
+            widget.configure(state=state if enabled else "disabled")
+
+    def start(self):
+        if self.app.busy:
+            return
+        self.refresh()
+        if not self.filters or not self.filters.available(self.app.library):
+            return
+        self.stop.clear()
+        self.checked = self.found = 0
+        self.maximum = int(self.limit.get())
+        self.stream = self.filters.explore(self.app.library, self.maximum, self.stop)
+        self.enable_fields(False)
+        self.app.set_busy(True)
+        self.app.status.configure(text=f"Exploring MP{self.filters.nodes}   /   Checking initial geometry…", fg=ACCENT)
+        self.search_btn.configure(text="Stop", command=self.cancel)
+        self.advance()
+
+    def cancel(self):
+        self.stop.set()
+        self.search_btn.configure(text="Stopping…", state="disabled")
+
+    def advance(self):
+        self.note.configure(text=f"{self.checked} / {self.maximum} checked   ·   {self.found} new matches")
+        self.job = self.app.pool.submit(next, self.stream, "done")
+        self.frame.after(40, self.poll)
+
+    def poll(self):
+        if not self.job.done():
+            self.frame.after(40, self.poll)
+            return
+        try:
+            item = self.job.result()
+            if item != "done" and not self.stop.is_set():
+                self.checked += 1
+                if item:
+                    cage, props = self.app.library.remember(*item, output=self.app.path)
+                    self.insert(cage.n, cage.variant, props, new=True)
+                    self.found += 1
+                    self.update_count()
+                    self.table.yview_moveto(0)
+                if self.checked < self.maximum:
+                    self.advance()
+                    return
+            self.finish("Stopped" if self.stop.is_set() else "Finished")
+        except Exception as exc:
+            self.finish("Interrupted")
+            self.app.error(exc)
+
+    def finish(self, reason):
+        self.stream.close()
+        self.app.set_busy(False)
+        self.enable_fields(True)
+        available = self.filters.available(self.app.library)
+        self.search_btn.configure(text="Explore new", command=self.start,
+                                  state="normal" if available else "disabled")
+        self.note.configure(text=f"{reason}   ·   {self.checked} checked   ·   {self.found} new matches")
+        self.app.status.configure(text=f"{reason}   /   {self.found} new matches saved   ·   "
+                                      f"{self.checked} candidates checked.")
+        if self.found:
+            self.app.folder = self.app.path / "isomers"
+            self.app.open_btn.configure(state="normal")
+            rows = self.app.library.rows(self.app.cage.n)
+            self.app.v.configure(values=list(rows))
+            self.app.panel.rows = rows
+            self.app.panel.caption.configure(text=f"{len(rows)} previews")
+            self.app.panel.rank_rows()
+        if self.table.selection():
+            self.pick()
+
+
 class Studio:
     def __init__(self, root):
         self.root = root
@@ -170,6 +392,8 @@ class Studio:
         self.yaw, self.pitch = .25, -.30
         self.heat = tk.BooleanVar(value=False)
         self.axes = tk.BooleanVar(value=False)
+        self.features = self.selected_face = self.hit_map = self.press = None
+        self.axis_index = 0
         self.group_buttons = {}
         self.path = ROOT / "runs"
         self.charts = {}
@@ -230,10 +454,11 @@ class Studio:
         top.pack(fill="x")
         self.title = label(top, "", 22, True)
         self.title.pack(side="left")
-        self.toggle = tk.Checkbutton(top, text="Bond energy", bg=WHITE, activebackground=WHITE,
-                                    fg=INK, font=("Segoe UI", -13), command=self.draw,
-                                    variable=self.heat, state="disabled", cursor="hand2")
-        self.toggle.pack(side="right")
+        self.mode = ttk.Combobox(top, state="readonly", width=16, values=VIEWS,
+                                 font=("Segoe UI", -13))
+        self.mode.current(0)
+        self.mode.pack(side="right")
+        self.mode.bind("<<ComboboxSelected>>", self.change_view)
         self.info = label(main, "", 13, color=MUTED)
         self.info.pack(anchor="w", pady=(5, 0))
         strip = tk.Frame(main, bg=WHITE)
@@ -253,14 +478,16 @@ class Studio:
         self.legend.pack(side="bottom")
         tools = tk.Frame(main, bg=WHITE)
         tools.pack(side="bottom", fill="x")
-        label(tools, "Drag to rotate  ·  Double-click to reset", 12, color=MUTED).pack(side="left")
-        self.axes_button = tk.Checkbutton(tools, text="Axes", bg=WHITE, activebackground=WHITE,
+        self.hint = label(tools, "Drag to rotate  ·  Double-click to reset", 12, color=MUTED)
+        self.hint.pack(side="left")
+        self.axes_button = tk.Checkbutton(tools, text="Shape axes", bg=WHITE, activebackground=WHITE,
                                           fg=INK, font=("Segoe UI", -13), command=self.draw,
                                           variable=self.axes, cursor="hand2")
         self.axes_button.pack(side="right")
         self.view = tk.Canvas(main, bg=WHITE, width=1, height=1, highlightthickness=0, cursor="fleur")
         self.view.pack(fill="both", expand=True)
         self.view.bind("<ButtonPress-1>", self.begin_drag)
+        self.view.bind("<ButtonRelease-1>", self.pick_feature)
         self.view.bind("<Double-Button-1>", self.reset)
         self.view.bind("<B1-Motion>", self.drag)
         self.view.bind("<Configure>", lambda event: self.draw())
@@ -270,15 +497,17 @@ class Studio:
         nav = tk.Frame(right, bg=WHITE)
         nav.pack(fill="x", pady=(0, 3))
         self.tabs = []
-        for i, title in enumerate(("Particle Properties", "Run plots")):
+        for i, title in enumerate(("Particle Properties", "Run plots", "Find isomers")):
             tab = button(nav, title, lambda idx=i: self.switch(idx))
+            tab.configure(font=("Segoe UI", -13, "bold"), padx=5)
             tab.pack(side="left", fill="x", expand=True)
             self.tabs.append(tab)
         pages = tk.Frame(right, bg=BG, width=1, height=1)
         pages.pack(fill="both", expand=True)
         self.panel = PropertyPanel(pages, self.select_isomer)
         plots = tk.Frame(pages, bg=BG)
-        self.pages = [self.panel.frame, plots]
+        self.finder = Finder(pages, self)
+        self.pages = [self.panel.frame, plots, self.finder.frame]
         for page in self.pages:
             page.place(relwidth=1, relheight=1)
         for key, title, caption in [
@@ -299,6 +528,8 @@ class Studio:
         self.preview()
 
     def switch(self, idx):
+        if idx == 2:
+            self.finder.activate()
         self.pages[idx].tkraise()
         for i, tab in enumerate(self.tabs):
             tab.configure(bg=ACCENT if i == idx else WHITE, fg=WHITE if i == idx else MUTED)
@@ -362,7 +593,7 @@ class Studio:
                 self.v.set(default_variant(int(n)))
                 self.preview()
 
-    def preview(self, event=None):
+    def preview(self, event=None, *, keep_search=False):
         if self.busy:
             return False
         try:
@@ -373,13 +604,19 @@ class Studio:
             return False
         rows = self.library.rows(n)
         self.v.configure(values=list(rows))
+        if self.cage is not cage:
+            self.features = self.selected_face = None
+            self.axis_index = 0
         self.cage, self.result = cage, None
         self.panel.update(cage, props, rows)
         self.show_groups(n, props["point_group"])
-        self.switch(0)
+        if not keep_search:
+            self.switch(0)
         self.msd_caption.configure(text=self.default_caption)
         self.heat.set(False)
-        self.toggle.configure(state="disabled")
+        if self.mode.get() == "Bond energy":
+            self.mode.set(VIEWS[0])
+        self.mode.configure(values=VIEWS)
         self.title.configure(text=f"MP{n}   /   {variant:02d}")
         self.info.configure(text=f"{n} nodes    ·    {len(cage.edges)} bonds    ·    Initial geometry")
         self.status.configure(text="Ready   /   Build a model or start a short LAMMPS check.", fg=ACCENT)
@@ -402,6 +639,8 @@ class Studio:
         self.busy = busy
         for widget in [*self.inputs, *self.group_buttons.values()]:
             widget.configure(state="disabled" if busy else "normal")
+        for tab in self.tabs:
+            tab.configure(state="disabled" if busy else "normal")
         self.refresh_generation()
 
     def generate(self):
@@ -485,7 +724,8 @@ class Studio:
                                  f"Mean Rg {summary['mean_rg']:.3f} σ   ·   Max bond {summary['max_bond']:.3f} σ\n"
                                  f"Mean bond energy {summary['mean_bond_energy']:.3f} ε", justify="left")
         self.switch(1)
-        self.toggle.configure(state="normal")
+        self.mode.configure(values=(*VIEWS, "Bond energy"))
+        self.mode.set("Bond energy")
         self.heat.set(True)
         fit = summary["diffusion_3d"]
         if fit["D_sigma2_per_tau"] is not None:
@@ -521,20 +761,65 @@ class Studio:
                 canvas.create_text(w/2, h/2, text="Available after a quick run",
                                    fill=MUTED, font=("Segoe UI", -13))
 
+    def change_view(self, event=None):
+        self.heat.set(self.mode.get() == "Bond energy")
+        self.draw()
+
     def draw(self):
         w, h = self.view.winfo_width(), self.view.winfo_height()
         if not self.cage or min(w, h) < 20:
             return
-        energy = self.heat.get() and self.result is not None
-        mount(self.view, particle(self.cage, self.result, self.yaw, self.pitch, (w, h),
-                                  energy, self.axes.get()))
+        mode = self.mode.get()
+        energy = mode == "Bond energy" and self.result is not None
+        pos = self.cage.xyz if self.result is None else self.result["xyz"]
+        family, poles = (), ()
+        selected = self.selected_face
+        self.hit_map = None
+        hint = "Drag to rotate  ·  Double-click to reset"
+        rotational = mode == "Symmetry axes"
+        self.axes_button.configure(state="disabled" if rotational else "normal")
+        if (rotational or mode == "Equivalent faces") and self.features is None:
+            self.features = symmetry_features(self.cage)
         if energy:
             en = self.result["energy"]
             text = f"Violet   {en.min():.2f} ε     →     Gold   {en.max():.2f} ε"
+        elif mode == "Radial distance":
+            r = radial_distances(pos)
+            cv = 100*r.std()/r.mean()
+            text = (f"Uniform radius   ·   {r.mean():.3f} σ" if r.max()-r.min() <= 1e-8 else
+                    f"{r.min():.3f} σ   ·   Radial CV {cv:.2f}%   ·   {r.max():.3f} σ")
+        elif mode == "Equivalent faces":
+            self.hit_map = Image.new("L", (2*w, 2*h))
+            hint = "Click a face  ·  Drag to rotate"
+            families = self.features[0]
+            if selected is None:
+                text = f"{len(set(families))} face families   ·   {self.current_group} symmetry"
+            else:
+                family = families[selected]
+                kind = "pentagon" if len(self.cage.faces[selected]) == 5 else "hexagon"
+                total = 12 if kind == "pentagon" else self.cage.n//2-10
+                text = f"Face {selected+1}   ·   {len(family)} of {total} {kind}s in family"
+                hint = "Teal selection  ·  Orange equivalents"
+        elif rotational:
+            axes = self.features[1]
+            if axes:
+                orders = sorted(axes, reverse=True)
+                order = orders[self.axis_index % len(orders)]
+                poles = axes[order]
+                hint = "Click for next order  ·  Drag to rotate" if len(orders) > 1 else "Drag to rotate"
+                text = f"Ideal {self.current_group}   ·   {len(poles)} × {order}-fold rotation"
+            else:
+                text = f"{self.current_group} has no nontrivial rotation axis"
+        elif mode == "Pentagons":
+            text = f"12 pentagons   ·   {self.cage.contacts} shared edges"
         else:
             text = f"12 pentagons (apricot)     ·     {self.cage.n//2-10} hexagons (ivory)"
-        if self.axes.get():
-            pos = self.cage.xyz if self.result is None else self.result["xyz"]
+        self.hint.configure(text=hint)
+        show_axes = self.axes.get() and not rotational
+        mount(self.view, particle(self.cage, self.result, self.yaw, self.pitch, (w, h),
+                                  energy, show_axes, mode=mode, family=family,
+                                  selected=selected, poles=poles, hit_map=self.hit_map))
+        if show_axes:
             values, _ = principal_axes(pos-pos.mean(axis=0))
             count = sum(unique_axis(values, i) for i in range(3))
             note = {0: "Equivalent axes · no unique direction", 1: "Only the unique axis is shown",
@@ -544,9 +829,28 @@ class Studio:
 
     def begin_drag(self, event):
         self.origin = event.x, event.y
+        self.press = self.origin
+
+    def pick_feature(self, event):
+        if self.press is None or max(abs(event.x-self.press[0]), abs(event.y-self.press[1])) > 3:
+            return
+        if self.hit_map is not None:
+            x, y = 2*event.x, 2*event.y
+            hit = (self.hit_map.getpixel((x, y)) if 0 <= x < self.hit_map.width
+                   and 0 <= y < self.hit_map.height else 0)
+            self.selected_face = hit-1 if hit and hit-1 != self.selected_face else None
+        elif self.mode.get() == "Symmetry axes":
+            self.axis_index += 1
+        else:
+            return
+        self.draw()
 
     def drag(self, event):
         x, y = self.origin
+        if self.press is not None:
+            if max(abs(event.x-x), abs(event.y-y)) <= 3:
+                return
+            self.press = None
         self.yaw += (event.x-x)*.012
         self.pitch += (event.y-y)*.012
         self.begin_drag(event)
@@ -554,6 +858,8 @@ class Studio:
 
     def reset(self, event):
         self.begin_drag(event)
+        self.press = self.selected_face = None
+        self.axis_index = 0
         self.yaw, self.pitch = .25, -.30
         self.draw()
 

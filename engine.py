@@ -12,7 +12,7 @@ import numpy as np
 from cage import CENSUS
 from properties import Mesh, properties
 
-VERSION = "0.5"
+VERSION = "0.6"
 DT = 0.002
 WARMUP = 5000
 STRIDE = 50

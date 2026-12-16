@@ -32,13 +32,15 @@ def indexed(n, group):
     return block.cumsum(axis=1, dtype=np.uint8).T.copy()
 
 
-def proposals(n, group, rng):
+def proposals(n, group, rng, stop=None):
     if group != "C1" or n <= 80:
         codes = indexed(n, group)
         # Sparse Fisher-Yates. Even a very large group needs just one draw
         # in the common case of an unseen first proposal.
         swaps = {}
         for end in reversed(range(len(codes))):
+            if stop is not None and stop.is_set():
+                return
             i = rng.randrange(end+1)
             k = swaps.get(i, i)
             swaps[i] = swaps.get(end, end)
@@ -48,6 +50,8 @@ def proposals(n, group, rng):
     # end for faster closure, but also try unrestricted starts and ends.
     size = n//2 + 2
     for attempt in range(120000):
+        if stop is not None and stop.is_set():
+            return
         if attempt % 5:
             pent = [1, *sorted(rng.sample(range(2, size), 10)), size]
         else:
@@ -80,7 +84,16 @@ class Library:
                                     else self.extra[n][i][0].spiral)): i
                 for i in self.loaded(n, group)}
 
-    def remember(self, cage, props):
+    def remember(self, cage, props, output=None):
+        if output is not None:
+            n, group = cage.n, props["point_group"]
+            folder = Path(output) / "isomers"
+            folder.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(mode="w", dir=folder, prefix=f"MP{n}_{group}_{cage.variant}_",
+                                    suffix=".json", delete=False) as f:
+                json.dump(dict(n=n, variant=cage.variant, point_group=group,
+                               possible_isomers=CENSUS[n][group], pentagon_indices=cage.spiral,
+                               generation_seed=cage.generation_seed, source=cage.source), f, indent=2)
         self.extra.setdefault(cage.n, {})[cage.variant] = cage, props
         return cage, props
 
@@ -88,37 +101,36 @@ class Library:
         """Generate one new preview in the requested full group, or change nothing."""
         if group not in CENSUS.get(n, {}):
             raise ValueError("Point group unavailable for this size")
-        seen = self.known(n, group)
-        total = CENSUS[n][group]
-        if len(seen) >= total:
+        if len(self.loaded(n, group)) >= CENSUS[n][group]:
             raise ValueError(f"All {group} isomers are already loaded for MP{n}.")
+        for item in self.unseen(n, group, seed):
+            if item is not None:
+                return self.remember(*item, output=output)
+        raise ValueError("No new safe preview found in this search. The census counts graphs.")
+
+    def unseen(self, n, group, seed=None, stop=None):
+        """One result per distinct new candidate. None means it failed validation."""
+        seen = set(self.known(n, group))
         seed = randbits(63) if seed is None else seed
-        variant = len(self.rows(n))+1
-        for code, source in proposals(n, group, Random(seed)):
+        for code, source in proposals(n, group, Random(seed), stop):
             if code in seen:
                 continue
+            seen.add(code)
             try:
-                cage = from_spiral(n, variant, list(code), source, seed)
+                cage = from_spiral(n, len(self.rows(n))+1, list(code), source, seed)
             except ValueError:
                 # A topologically valid graph can fail the embedding safety check.
+                yield None
                 continue
             props = properties(cage)
             if props["point_group"] != group:
                 if source == "census":
                     raise ValueError("Point group mismatch in isomer index")
+                yield None
                 continue
             if canonical(n, tuple(cage.spiral)) != code:
                 raise ValueError("Noncanonical isomer code")
-            if output is not None:
-                folder = Path(output) / "isomers"
-                folder.mkdir(parents=True, exist_ok=True)
-                with NamedTemporaryFile(mode="w", dir=folder, prefix=f"MP{n}_{group}_{variant}_",
-                                        suffix=".json", delete=False) as f:
-                    json.dump(dict(n=n, variant=variant, point_group=group, possible_isomers=total,
-                                   pentagon_indices=cage.spiral, generation_seed=seed, source=source),
-                              f, indent=2)
-            return self.remember(cage, props)
-        raise ValueError("No new safe preview found in this search. The census counts graphs.")
+            yield cage, props
 
     def restore(self, path):
         """Rebuild only the topology. Never execute instructions or trust stored coordinates."""

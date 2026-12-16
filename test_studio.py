@@ -13,7 +13,7 @@ import numpy as np
 from cage import CATALOG, CENSUS, GROUPS, PREVIEWS, build, default_variant, from_spiral, representatives, topology
 from engine import export, simulate, msd, executable, diffusion_3d
 from isomers import Library, indexed
-from properties import Mesh, automorphisms, properties
+from properties import Mesh, automorphisms, properties, symmetry_features
 from spiral import canonical
 
 
@@ -42,6 +42,11 @@ class Tests(unittest.TestCase):
                     self.assertTrue(np.all(np.isfinite(cage.xyz)))
                     self.assertEqual(cage.spiral, pent)
                     props = properties(cage)
+                    families, rotations = symmetry_features(cage)
+                    self.assertEqual(sum(map(len, set(families))), len(cage.faces))
+                    self.assertTrue(all(i in family for i, family in enumerate(families)))
+                    proper = 1+sum((order-1)*len(axes) for order, axes in rotations.items())
+                    self.assertIn(props["group_order"], (proper, 2*proper))
                     record = PREVIEWS[n][i]
                     self.assertEqual(props["point_group"], record["point_group"])
                     self.assertEqual(cage.contacts, record["pentagon_pairs"])

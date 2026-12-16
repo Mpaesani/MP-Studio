@@ -4,7 +4,7 @@ from collections import Counter
 import numpy as np
 
 
-def automorphisms(cage):
+def automorphisms(cage, with_orientation=False):
     """Map one oriented pentagon to all possible images in the spherical map.
 
     On a 3-connected planar graph cyclic orders are unique up to global reversal.
@@ -39,7 +39,44 @@ def automorphisms(cage):
             for y, target in ((f[(i+1) % 5], turn), (f[i-1], reverse)):
                 mapping = extend(x, y, target)
                 if mapping is not None:
-                    yield mapping
+                    yield (mapping, target is turn) if with_orientation else mapping
+
+
+def symmetry_features(cage):
+    """Full-group face orbits and proper rotation axes in the ideal map.
+
+    A nonidentity rotation fixes two cells setwise. Rotations around the
+    same axis share these poles, so count them once, at maximal order.
+    """
+    group = list(automorphisms(cage, with_orientation=True))
+    ids = {frozenset(f): i for i, f in enumerate(cage.faces)}
+    families = [None] * len(ids)
+    for cell, i in ids.items():
+        if families[i] is not None:
+            continue
+        orbit = frozenset(ids[frozenset(p[v] for v in cell)] for p, _ in group)
+        for j in orbit:
+            families[j] = orbit
+
+    poles = Counter()
+    identity = tuple(range(cage.n))
+    for p, proper in group:
+        if not proper or p == identity:
+            continue
+        fixed = [(i,) for i, j in enumerate(p) if i == j]
+        fixed.extend((a, b) for a, b in cage.edges if p[a] == b and p[b] == a)
+        fixed.extend(tuple(sorted(f)) for f in ids if all(p[v] in f for v in f))
+        if len(fixed) != 2:
+            raise ValueError("Invalid rotation poles")
+        poles[tuple(fixed)] += 1
+    axes = {}
+    for pair, count in poles.items():
+        axes.setdefault(count+1, []).append(pair)
+    return families, axes
+
+
+def radial_distances(xyz):
+    return np.linalg.norm(xyz-xyz.mean(axis=0), axis=1)
 
 
 def point_group(order, sites):

@@ -1,10 +1,10 @@
-# MP Studio v0.5
+# MP Studio v0.6
 
 Build a flexible nanoparticle from a fullerene graph, inspect its geometry and export a ready-to-run LAMMPS input. MP Studio works offline and includes a desktop interface and a command line. The [MetaParticle model](https://doi.org/10.1063/5.0232274) represents a deformable shell as a network of beads joined by elastic bonds.
 
-**New in v0.5** · Explore the [complete point-group census](#choose-a-symmetry) through MP240. Choose a group to see its exact isomer count, then [generate another isomer](#generate-another-isomer), compare the two geometries and save the topology for later.
+**New in v0.6** · [Find isomers](#find-isomers) by initial geometry and topology. Select a face to highlight its symmetry equivalents, inspect distances from the center of mass and display the [rotation axes](#explore-the-particle) of the ideal cage. All of these features work offline without LAMMPS.
 
-[Download v0.5 (ZIP)](https://github.com/Mpaesani/MP-Studio/archive/refs/tags/v0.5.zip) · [Get started](#get-started) · [Run the MP60 example](#try-mp60) · [Census data](census.csv) · [Output files](#output-files)
+[Download v0.6 (ZIP)](https://github.com/Mpaesani/MP-Studio/archive/refs/tags/v0.6.zip) · [Get started](#get-started) · [Try MP180](#find-isomers) · [Run the MP60 example](#try-mp60) · [Census data](census.csv) · [Output files](#output-files)
 
 | Initial MP60 | Mean energy per bond |
 |:---:|:---:|
@@ -25,7 +25,7 @@ On Windows you can also double-click **Launch MP Studio.cmd** after installing d
 
 1. Choose **52** nodes and an isomer. Select **Build preview**. Drag the particle to rotate it. Double-click to reset the view. The beads use the orange palette of MP60 in [Paesani & Ilie (2026), Supplementary Fig. S1](https://doi.org/10.1063/5.0310512). Apricot and ivory mark pentagons and hexagons.
 2. Select **Export inputs** to save an initial structure, preview and LAMMPS script. Or use **Run & analyze** to also minimize, thermalize, sample, and plot the results. Each action makes a new folder under `runs/` by default. Choose a writable output location if needed.
-3. After a run, the viewer shows the last sampled geometry. Toggle **Bond energy** to color edges by their time averages or return to face colors. **Open output folder** opens the latest export. Changing the model clears the plots. Use the saved PNGs and CSVs to compare earlier runs.
+3. After a run, the viewer shows the last sampled geometry. Use the view menu above the particle to switch between **Bond energy** and the other views. **Open output folder** opens the latest output. Changing the model clears the plots. Use the saved PNGs and CSVs to compare earlier runs.
 
 From the command line, the first example exports only. The second runs the full check.
 
@@ -35,6 +35,37 @@ python studio.py --nodes 52 --isomer 2 --steps 20000 --temp 1 --seed 198098 --ru
 ```
 
 To run the exported simulation separately, use `lmp -in run.in` in a fresh copy of the output directory with the matching data file. This produces the raw outputs. MP Studio computes the plots and CSVs when it launches a simulation itself.
+
+## Find isomers
+
+Set **Nodes** to **180**, press Enter and open **Find isomers**. Try **IPR = Yes**, **Min Ψ = 0.90** and **Max asph. = 0.05**. With the bundled catalogue you should see two previews, Ih (21) and D5 (17). Select either row to rotate the particle while keeping the results open.
+
+![MP180 search and the selected family of 20 equivalent hexagons](docs/mp180-explorer.png)
+
+Select **Ih (21)** and choose **Equivalent faces** above the particle. Click a hexagon and read the family size below the viewer. Try another hexagon to find the other family. Both belong to the same MP180 cage, with 20 hexagons in one family and 60 in the other.
+
+The filters update as you type. Choose **All** under **Nodes** to browse the 1,495 bundled previews and any structures added during the session. Leave a numeric field empty to skip it. The thresholds are inclusive. **Exact pairs** counts edges shared by two pentagons. **IPR = Yes** means zero such edges. Results use the initial geometry, including the stored precision of the catalogue metrics. The table displays rounded values.
+
+To look beyond these previews, choose one size, set **Check up to** and click **Explore new**. Studio checks distinct candidates in the background. **Any** cycles through available point groups in shuffled order. New matches appear at the top and are saved as JSON in the output folder under `isomers/`. **Stop** keeps matches already saved. Select a row once the search has stopped or finished.
+
+The counter includes rejected candidates. A search can finish below the requested limit if the available streams end. A search with no matches does not prove that no such graph exists. The [full census](#choose-a-symmetry) counts graphs by symmetry, while property search evaluates a limited set of initial geometries. No simulation starts during a search.
+
+## Explore the particle
+
+Use the menu at the top right of the viewer. Drag to rotate and double-click to reset the orientation.
+
+| View | What to look for |
+|---|---|
+| Original MP | Orange beads, bonds and apricot pentagons on an ivory shell. |
+| Pentagons | Stronger contrast and a count of shared pentagon edges. |
+| Radial distance | Blue beads lie closest to the center of mass and red beads farthest away. The scale adapts to the displayed frame. Radial CV is 100 times the population standard deviation of bead radii divided by their mean. Equal radii give one color. |
+| Equivalent faces | Click a face. Teal marks your selection and orange marks all other members of its orbit. Click it again or click the background to clear. The family count includes the selected face and hidden members. |
+| Symmetry axes | Click the particle to cycle through rotation orders. For Ih there are six fivefold, ten threefold and fifteen twofold axes. Each axis is counted at its highest order. |
+| Bond energy | Available after a run. Edges show the time-averaged energy of each bond. |
+
+Face families use all automorphisms of the ideal graph. For MP180 Ih, the 12 pentagons form one family and the 80 hexagons split into families of 20 and 60. MP240 Ih has hexagon families of 20, 30 and 60. A C1 graph has a separate family for every face. Face numbers refer to the one-based order of the face list in `model.json`.
+
+For **Symmetry axes**, Studio uses orientation-preserving automorphisms. Each rotation fixes two cells of the spherical map. The viewer draws the direction between their centers through the particle center. The labels describe the ideal topology even on a distorted frame. **Shape axes** separately displays the principal directions of the current coordinates. Switching views does not change the exported coordinates or the standard PNGs.
 
 ## Choose a symmetry
 
@@ -61,7 +92,9 @@ The default prioritizes Ih, then I. Otherwise it chooses the bundled preview wit
 
 **Try a small group.** Select **MP180 → D5d** and generate the second isomer. The button now reads **All isomers loaded**. Switch between the two D5d rows to compare their sphericity and asphericity. Select **Ih** to return to the unique icosahedral graph.
 
-**Upgrading from [v0.4](https://github.com/Mpaesani/MP-Studio/tree/v0.4)** · All 1,483 existing catalogue IDs retain their topologies. The 12 new previews cover previously missing size and group combinations. New preview numbers assigned during generation are local to the session. Share the JSON, which contains the twelve one-based pentagon indices needed to rebuild the topology. Duplicate checks include alternative starting faces, traversal directions and mirror images.
+**Upgrading from [v0.5](https://github.com/Mpaesani/MP-Studio/tree/v0.5)** · All 1,495 catalogue IDs retain their topologies. Use **Open isomer…** to load a saved isomer JSON or a previous `model.json`. Studio rebuilds the initial geometry from the twelve one-based pentagon indices. To inspect the previous simulation, keep its original output folder.
+
+Generated preview numbers are local to the session. Share the JSON to reproduce a topology. Duplicate checks cover alternative starting faces, traversal directions and mirror images.
 
 Studio reads one compressed block from `isomers.npz` for the selected group. The index covers every group other than C1 through MP240. It also covers C1 through MP80. For larger C1 families, Studio searches for closing face spirals on demand, with a limit of 120,000 trials per request. A failed search leaves the previous preview intact. The census includes graphs that could fail the initial geometry checks. Use generation for exploration. It does not sample the graph population uniformly or estimate thermodynamic probabilities.
 
@@ -95,7 +128,7 @@ To find a round MP100 with few adjacent pentagons, enter **100**, press Enter an
 **Geometry.** The initial column uses the exported coordinates before minimization. After **Run & analyze**, switch back from **Run plots** to **Particle Properties** for the temporal mean and population SD across all saved post-warm-up frames. Each measurement uses the unwrapped coordinates of a single frame. SD describes fluctuations over time. The isomer table always refers to the initial structures.
 
 - For the descending eigenvalues λ₁ ≥ λ₂ ≥ λ₃ of the equal-mass gyration tensor, Rg² = λ₁ + λ₂ + λ₃. Normalized asphericity is [λ₁ − (λ₂ + λ₃)/2] / Rg² and acylindricity is (λ₂ − λ₃) / Rg², following [Paesani & Ilie (2024), Supplementary Figs. S2–S3](https://doi.org/10.1063/5.0232274).
-- **Axes** overlays the principal directions of the displayed configuration, initially the preview and after a run the last frame. Blue, purple and green correspond to axes 1, 2 and 3. Lengths scale with the RMS projections √λᵢ. Directions with eigenvalue gaps ≤ 10⁻⁵ λ₁ are hidden because they are ambiguous. Equal variances imply isotropic second moments, even for a faceted cage.
+- **Shape axes** overlays the principal directions of the displayed configuration, initially the preview and after a run the last frame. Blue, purple and green correspond to axes 1, 2 and 3. Lengths scale with the RMS projections √λᵢ. Directions with eigenvalue gaps ≤ 10⁻⁵ λ₁ are hidden because they are ambiguous. Equal variances imply isotropic second moments, even for a faceted cage.
 - Mesh sphericity Ψ = 36πV²/A³. Each oriented polygon connects its bead centers to the polygon centroid in a fan of triangles. A sums triangle areas and V takes the absolute value of the signed tetrahedral volume sum. This mesh estimate differs from the OVITO alpha shape in the paper. It omits bead radii, depends on the triangulation for nonplanar faces and assumes a closed, non-self-intersecting surface.
 
 ## Try MP60
