@@ -83,6 +83,7 @@ class Cage:
     xyz: np.ndarray
     source: str = "catalogue"
     generation_seed: Optional[int] = None
+    import_info: Optional[dict] = None
 
     @property
     def contacts(self):

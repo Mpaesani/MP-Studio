@@ -10,9 +10,10 @@ import tempfile
 import numpy as np
 
 from cage import CENSUS
+from external import aligned_rmsd, compatible, distances, write_recipe
 from properties import Mesh, properties
 
-VERSION = "0.6"
+VERSION = "0.7"
 DT = 0.002
 WARMUP = 5000
 STRIDE = 50
@@ -21,6 +22,8 @@ R0 = 1.8
 
 
 def export(cage, root, steps=20000, temp=1.0, seed=198098):
+    if cage.import_info and not compatible(distances(cage.xyz, cage.edges)):
+        raise ValueError("Preview only. Check the distances under Compatibility or change scale.")
     if not 1000 <= steps <= 200000 or steps % STRIDE:
         raise ValueError("Sampling steps must be 1,000–200,000 in multiples of 50.")
     if not 0 < temp <= 3 or not 1 <= seed <= 899999999:
@@ -30,7 +33,8 @@ def export(cage, root, steps=20000, temp=1.0, seed=198098):
     folder = Path(tempfile.mkdtemp(prefix=f"MP{cage.n}_v{cage.variant}_", dir=root))
     name = f"MP{cage.n}"
     half = max(20, int(np.ceil(np.max(np.abs(cage.xyz)))) + 8)
-    data = [f"{name} | face spiral {cage.spiral}", "", f"{cage.n} atoms",
+    topology = "external structure" if cage.import_info else f"face spiral {cage.spiral}"
+    data = [f"{name} | {topology}", "", f"{cage.n} atoms",
             f"{len(cage.edges)} bonds", "1 atom types", "1 bond types", ""]
     data += [f"-{half} {half} {axis}lo {axis}hi" for axis in "xyz"]
     data += ["", "Masses", "", "1 1.0", "", "Atoms # bond", ""]
@@ -82,8 +86,11 @@ write_data relaxed.data
                 dt=DT, temperature=temp, damping=DAMP, velocity_seed=seed,
                 langevin_seed=seed+1, warmup=WARMUP, steps=steps, stride=STRIDE)
     group = meta["particle_properties"]["point_group"]
-    meta.update(point_group=group, possible_isomers=CENSUS[cage.n][group],
+    meta.update(point_group=group, possible_isomers=CENSUS.get(cage.n, {}).get(group),
                 source=cage.source, generation_seed=cage.generation_seed)
+    if cage.import_info:
+        meta.update(import_info=cage.import_info, initial_xyz=cage.xyz.tolist())
+        write_recipe(folder, cage)
     (folder / "model.json").write_text(json.dumps(meta, indent=2))
     return folder
 
@@ -172,6 +179,8 @@ def analyze(folder):
     links = frames(folder / "bonds.dump", len(edges),
                    ["c_ends[1]", "c_ends[2]", "c_bondinfo[1]", "c_bondinfo[2]"])
     mesh = Mesh([np.asarray(f)-1 for f in m["faces"]])
+    initial = np.asarray(m["initial_xyz"]) if "initial_xyz" in m else None
+    change = []
     com, shapes, energies, longest = [], [], [], []
     for expected in range(0, m["steps"]+1, m["stride"]):
         try:
@@ -186,6 +195,8 @@ def analyze(folder):
         if not np.array_equal(ends[order], edges):
             raise ValueError("Bond identities changed")
         xyz = p[:, 2:]
+        if initial is not None:
+            change.append(aligned_rmsd(initial, xyz))
         a, c = edges.T - 1
         d = np.linalg.norm(xyz[a] - xyz[c], axis=1)
         if not np.allclose(d, b[order, 2], atol=1e-6) or d.max() >= R0:
@@ -221,5 +232,11 @@ def analyze(folder):
                    frames=len(com), max_bond=max(longest), mean_rg=np.mean(radii),
                    mean_bond_energy=avg.mean(), warnings=warnings,
                    status="review" if warnings else "quick check passed")
+    if initial is not None:
+        rg0 = mesh.measure(initial)["Rg_sigma"]
+        table(folder / "retention.csv", ["time_tau", "rmsd_sigma", "rmsd_over_Rg0"],
+              zip(np.arange(len(change))*delta, change, np.array(change)/rg0))
+        summary["shape_retention"] = dict(initial_rg_sigma=rg0, mean_rmsd_sigma=np.mean(change),
+                                           final_rmsd_sigma=change[-1], final_relative=change[-1]/rg0)
     (folder / "summary.json").write_text(json.dumps(summary, indent=2))
     return dict(summary=summary, lag=lag, msd=curve, energy=avg, xyz=xyz-xyz.mean(axis=0))

@@ -1,10 +1,10 @@
-# MP Studio v0.6
+# MP Studio v0.7
 
 Build a flexible nanoparticle from a fullerene graph, inspect its geometry and export a ready-to-run LAMMPS input. MP Studio works offline and includes a desktop interface and a command line. The [MetaParticle model](https://doi.org/10.1063/5.0232274) represents a deformable shell as a network of beads joined by elastic bonds.
 
-**New in v0.6** · [Find isomers](#find-isomers) by initial geometry and topology. Select a face to highlight its symmetry equivalents, inspect distances from the center of mass and display the [rotation axes](#explore-the-particle) of the ideal cage. All of these features work offline without LAMMPS.
+**New in v0.7** · [Import a structure](#import-a-structure) from a PDB, XYZ, LAMMPS data, OBJ or WRL file. Inspect the selected sites, connectivity, scale and geometry checks. Press **?** beside any measurement for its formula, the numbers from your file and a link to the underlying method.
 
-[Download v0.6 (ZIP)](https://github.com/Mpaesani/MP-Studio/archive/refs/tags/v0.6.zip) · [Get started](#get-started) · [Try MP180](#find-isomers) · [Run the MP60 example](#try-mp60) · [Census data](census.csv) · [Output files](#output-files)
+[Get started](#get-started) · [Try a PDB](#import-a-structure) · [Find isomers](#find-isomers) · [Run the MP60 example](#try-mp60) · [Census data](census.csv) · [Output files](#output-files)
 
 | Initial MP60 | Mean energy per bond |
 |:---:|:---:|
@@ -35,6 +35,40 @@ python studio.py --nodes 52 --isomer 2 --steps 20000 --temp 1 --seed 198098 --ru
 ```
 
 To run the exported simulation separately, use `lmp -in run.in` in a fresh copy of the output directory with the matching data file. This produces the raw outputs. MP Studio computes the plots and CSVs when it launches a simulation itself.
+
+## Import a structure
+
+1. Download [5ET3.pdb](https://files.rcsb.org/download/5ET3.pdb) from [RCSB PDB](https://www.rcsb.org/structure/5ET3). Click **Import structure…** and choose the file. The **Import details** tab should identify `60C:A:101`, a [buckminsterfullerene](https://www.rcsb.org/ligand/60C) in the deposited peptide complex. Studio selects its 60 atoms, excludes the other 475 sites and reads 90 bonds. The MP is a mechanical analogue of the selected cage.
+2. Select **?** next to **Topology** to see how those 90 bonds give 12 pentagons and 20 hexagons. **Connectivity** explains how the graph was obtained. **Scale** shows the conversion to reduced units. This inspection works offline. Opening the reference links requires a connection.
+3. Use the viewer and **Particle Properties** as usual. **Run & analyze** adds a shape retention measurement. **Open isomer…** can reopen the exported `model.json` without the source file. **Back to catalogue** restores your previous selection.
+
+![MP Studio displaying the C60 component of 5ET3 and its topology calculation](docs/import-5et3.png)
+
+The importer accepts a single simple, three-connected planar cage with three bonds per node and pentagonal and hexagonal faces. It preserves the supplied node positions up to centering and a single optional scale factor. It can import cages above MP240, including a 540-node JSV cylinder network. Catalogue IDs and the census still end at MP240. Imported structures stay separate from the isomer list. V0.7 does not turn a protein, an arbitrary point cloud or a triangulated surface into a new shell.
+
+| Input | Interpretation |
+|---|---|
+| PDB | First model, blank or A alternate locations, atom serials and [CONECT](https://www.wwpdb.org/documentation/file-format-content/format33/sect10.html). A unique connected trivalent component is selected when present. Multiple eligible HET residues can be selected by ID. Bond order and chemistry are discarded. |
+| XYZ | One frame with a count, comment and element plus x, y, z. |
+| LAMMPS data | Explicit Bonds and Atoms in atomic, charge, bond, angle, molecular, full or the original MP60 hybrid dipole ellipsoid bond layout. Include an Atoms style comment. Orthogonal image flags are applied when present. Supply unwrapped coordinates if a cage spans a boundary without flags. |
+| OBJ | Vertices with polygon faces or line paths. A supplied face list must describe the entire shell. |
+| WRL / VRML | One explicit, untransformed IndexedFaceSet or flat JSV-style cylinder transforms. Cylinder endpoints are merged in triples within 0.0001 times the median cylinder height. |
+
+If a file supplies coordinates alone, Studio tries the three nearest neighbors of each site. Every choice must be reciprocal and the fourth distance must exceed the third by more than 10%. This conservative heuristic can reject distorted cages. A partial bond list is never silently completed. All resulting graphs undergo the same topology checks. For a closed trivalent spherical map, 2E = 3N and N − E + F = 2. Restricting the faces to pentagons and hexagons gives F₅ = 12 and F₆ = N/2 − 10. See [Schwerdtfeger, Wirz & Avery (2015)](https://doi.org/10.1002/wcms.1207).
+
+### Reading the import measurements
+
+- **Scale** centers the selected coordinates and multiplies them by one factor. **Keep scale** uses 1. **MP scale** uses 1.39 divided by the original mean bond length, the same target as the built-in geometric preview. This is a reduced-unit convention. Auto keeps the scale of compatible LAMMPS structures with bonds and uses MP scale otherwise. Switching scales starts again from the original coordinates and clears run plots.
+- **Shape fidelity** gives the initial RMSD relative to the selected source after unit conversion and rigid alignment. It should be zero to numerical precision. This checks coordinate preservation only. For cylinder files the reference points are the merged endpoints.
+- **Compatibility** requires initial bond lengths in [1.10, 1.60) σ and all nonbonded distances ≥ 1.90 σ. These are Studio preview checks. They do not prove stability. Incompatible scales remain viewable with export and simulation disabled.
+- **Shape retention** compares each sampled frame with the initial MP using the same bead IDs. [Kabsch alignment](https://doi.org/10.1107/S0567739476001873) removes translation and proper rotation, keeping scale fixed. RMSD = √(Σᵢ |Δxᵢ|² / N). RMSD/Rg₀ expresses the deviation as a fraction of the initial radius of gyration. Lower values mean a closer match. Thermal motion and any size change contribute.
+
+```sh
+python studio.py --import-structure 5ET3.pdb --component 60C:A:101
+python studio.py --import-structure MP60.data --scale original --run
+python studio.py --import-structure c540f.wrl --scale mp
+python studio.py --from-model path/to/model.json
+```
 
 ## Find isomers
 
@@ -177,7 +211,9 @@ The time origins and neighboring lags overlap. A high R² does not establish a d
 
 | Files | Contents |
 |---|---|
-| MP52.data (or other size), run.in, model.json | Initial geometry, interactions and protocol, face cycles, edge list, one-based pentagon indices, seeds, timing and initial particle_properties including ideal symmetry |
+| MP52.data (or other size), run.in, model.json | Initial geometry, interactions, face cycles, edges, seeds, timing and particle properties. Catalogue models store a face spiral. Imports store the original selected coordinates, source IDs, SHA-256, conversion details and initial MP coordinates. |
+| import_recipe.txt | File-specific calculations, source identification, checks and references for an import. Bead i corresponds to `import_info.node_ids[i−1]`. |
+| retention.csv | Sample time, aligned RMSD and RMSD/Rg₀ after a run on an import. See `shape_retention` in summary.json for the mean and final measurements. |
 | particle.png, energy_map.png | Initial face colors and final geometry with mean bond energies. Energy colors run from violet (minimum) to gold (maximum), rescaled per run |
 | trajectory.lammpstrj, bonds.dump, relaxed.data | Unwrapped positions and local bond data every 50 steps including step 0 after warm-up, and final configuration |
 | msd.csv, msd.png | Three-dimensional COM MSD and the number of origins at each lag, plus the plotted diffusion estimate. The diffusion_3d field in summary.json records D_sigma2_per_tau, fit status and available diagnostics |
@@ -188,3 +224,5 @@ The time origins and neighboring lags overlap. A high R² does not establish a d
 ## Tests
 
 Run `python -m unittest -v` in this folder. For an independent check of a small size, run `python audit_groups.py 36`. Set `MP_FULL=1` for all catalogue entries and `MP_GUI=1` for an invisible Tk window test with LAMMPS. The original MP60 comparison is skipped when the PhD ZIP is absent. Numerical checks were developed with Python 3.9 and LAMMPS 2 Apr 2025.
+
+To reproduce the three import reference checks, set `MP_IMPORT_TEST_DIR` to a directory containing `5ET3.pdb`, the [original MP60.data](https://github.com/ilieim/MetaParticle/blob/main/MP60.data) and the JSV file `c540f.wrl`. Run `python -m unittest -v test_import`. The tests never download files.

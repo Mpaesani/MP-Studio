@@ -137,6 +137,9 @@ class Library:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("Choose a saved MP Studio model or isomer JSON file")
+        if "import_info" in data:
+            from external import restore_external
+            return restore_external(data)
         n = data.get("n")
         if type(n) is not int or n not in CATALOG:
             raise ValueError("Invalid MP size")

@@ -5,9 +5,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import webbrowser
 from threading import Event
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from PIL import Image, ImageTk
 
@@ -15,7 +16,9 @@ from cage import CATALOG, CENSUS, GROUPS, default_variant, representatives
 from engine import export, simulate, executable, VERSION
 from isomers import Library, candidate
 from explorer import Filters
-from properties import principal_axes, radial_distances, symmetry_features
+from external import explanation, load_external, rescale
+from structure_io import ComponentRequired
+from properties import principal_axes, properties, radial_distances, symmetry_features
 from render import particle, chart, save_images, ACCENT, INK, AXIS_COLORS, VIEWS, unique_axis
 
 ROOT = Path(__file__).resolve().parent
@@ -137,7 +140,8 @@ class PropertyPanel:
         self.hint.configure(text=["Fewest pairs, then highest Ψ", "Highest mesh sphericity",
                                   "Lowest asphericity"][mode] + "  ·  Select a preview")
         if len(self.rows) == 1:
-            self.hint.configure(text="One preview in the catalogue for this size")
+            self.hint.configure(text="Imported structure" if self.variant == 0 else
+                                "One preview in the catalogue for this size")
 
         def score(i):
             props = self.rows[i]
@@ -149,7 +153,7 @@ class PropertyPanel:
         for j, i in enumerate(self.ranking, 1):
             p = self.rows[i]
             shape = p["initial"]
-            values = [f"{i:02d}", p["point_group"], str(p["pentagon_pairs"]),
+            values = [f"{i:02d}" if i else "File", p["point_group"], str(p["pentagon_pairs"]),
                       f"{shape['mesh_sphericity']:.4f}", f"{shape['asphericity']:.4f}"]
             self.table.insert("", "end", iid=str(i), values=values)
         self.table.selection_set(str(self.variant))
@@ -377,6 +381,93 @@ class Finder:
             self.pick()
 
 
+class TheoryPanel:
+    """Short explanations and file-specific numbers share the export recipe."""
+    def __init__(self, parent, change_scale):
+        self.frame = tk.Frame(parent, bg=WHITE, padx=14, pady=10)
+        head = tk.Frame(self.frame, bg=WHITE)
+        head.pack(fill="x")
+        label(head, "Structure import", 16, True).pack(side="left")
+        self.scale = ttk.Combobox(head, state="readonly", width=12, font=("Segoe UI", -13),
+                                  values=("MP scale", "Keep scale"))
+        self.scale.pack(side="right")
+        self.scale.bind("<<ComboboxSelected>>", change_scale)
+        self.file = label(self.frame, "", 13, True, ACCENT, anchor="w", width=1)
+        self.file.pack(fill="x", pady=(6, 2))
+        self.selection = label(self.frame, "", 12, color=MUTED, anchor="w", justify="left")
+        self.selection.pack(fill="x")
+        grid = tk.Frame(self.frame, bg=WHITE)
+        grid.pack(fill="x", pady=6)
+        grid.columnconfigure(1, weight=1)
+        self.buttons, self.metrics = {}, {}
+        for i, key in enumerate(("Source", "Connectivity", "Topology", "Scale", "Shape fidelity",
+                                 "Compatibility", "Shape retention")):
+            label(grid, key, 13).grid(row=i, column=0, sticky="w")
+            metric = label(grid, "", 12, True, anchor="e", width=1)
+            metric.grid(row=i, column=1, sticky="ew", padx=4)
+            self.metrics[key] = metric
+            b = button(grid, "?", lambda k=key: self.explain(k))
+            b.configure(padx=5, pady=0, font=("Segoe UI", -13, "bold"), width=1)
+            b.grid(row=i, column=2, pady=2)
+            self.buttons[key] = b
+        box = tk.Frame(self.frame, bg=BG, padx=10, pady=8)
+        box.pack(fill="both", expand=True)
+        self.topic = label(box, "", 14, True, ACCENT)
+        self.topic.pack(anchor="w", pady=(0, 4))
+        self.reference = label(box, "", 12, True, ACCENT, cursor="hand2")
+        self.reference.pack(side="bottom", anchor="w", pady=(5, 0))
+        self.reference.bind("<Button-1>", lambda event: webbrowser.open(self.url))
+        scroll = ttk.Scrollbar(box, orient="vertical")
+        self.text = tk.Text(box, font=("Segoe UI", -13), bg=BG, fg=INK, width=1, height=3,
+                            wrap="word", borderwidth=0, highlightthickness=0, spacing2=2,
+                            yscrollcommand=scroll.set)
+        scroll.configure(command=self.text.yview)
+        scroll.pack(side="right", fill="y")
+        self.text.pack(fill="both", expand=True)
+        self.frame.bind("<Configure>", lambda e: self.selection.configure(wraplength=max(e.width-30, 180)))
+
+    def update(self, cage, retention=None, topic=None):
+        info = cage.import_info
+        self.content = dict(explanation(cage if info else None, retention))
+        self.pdb = bool(info and info["filename"].lower().endswith(".pdb"))
+        self.scale.configure(state="readonly" if info else "disabled")
+        self.scale.set(("Keep scale" if info["mode"] == "original" else "MP scale") if info else "Auto")
+        self.file.configure(text=info["filename"] if info else "Import a closed MP cage")
+        self.selection.configure(text=info["selection"] if info else "PDB, XYZ, LAMMPS data, OBJ or WRL")
+        values = {}
+        if info:
+            values = {"Source": info["units"], "Connectivity": info["method"],
+                      "Topology": f"{cage.n} nodes · {len(cage.edges)} bonds",
+                      "Scale": f"× {info['scale']:.6g}",
+                      "Shape fidelity": f"RMSD {info['fidelity_rmsd_sigma']:.4f} σ",
+                      "Compatibility": "Passed" if info["compatible"] else "Preview only",
+                      "Shape retention": (f"RMSD/Rg₀ {retention['final_relative']:.2%}"
+                                          if retention else "Run to measure")}
+        for key, widget in self.metrics.items():
+            value = values.get(key, "—")
+            widget.configure(text=value, fg="#aa402e" if value == "Preview only" else INK)
+        self.explain(topic or ("Connectivity" if not info or info["compatible"] else "Compatibility"))
+
+    def explain(self, key):
+        for name, b in self.buttons.items():
+            b.configure(bg=ACCENT if key == name else "#ffead2", fg=WHITE if key == name else INK)
+        self.topic.configure(text=key)
+        if self.pdb and key in ("Source", "Connectivity"):
+            link = "wwPDB · CONECT records"
+            self.url = "https://www.wwpdb.org/documentation/file-format-content/format33/sect10.html"
+        elif key in ("Connectivity", "Topology"):
+            link, self.url = "Fullerene topology · Schwerdtfeger et al.", "https://doi.org/10.1002/wcms.1207"
+        elif key in ("Shape retention", "Shape fidelity"):
+            link, self.url = "Rigid alignment · Kabsch", "https://doi.org/10.1107/S0567739476001873"
+        else:
+            link, self.url = "MP model · Paesani & Ilie", "https://doi.org/10.1063/5.0232274"
+        self.reference.configure(text=link+"  ↗")
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", self.content[key])
+        self.text.configure(state="disabled")
+
+
 class Studio:
     def __init__(self, root):
         self.root = root
@@ -387,6 +478,7 @@ class Studio:
         root.option_add("*TCombobox*Listbox.font", "{Segoe UI} 10")
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.library = Library()
+        self.catalogue_selection = None
         self.folder = self.cage = self.result = None
         self.busy = False
         self.yaw, self.pitch = .25, -.30
@@ -418,7 +510,7 @@ class Studio:
         body.columnconfigure(1, weight=6, minsize=330)
         body.columnconfigure(2, weight=5, minsize=350)
         body.rowconfigure(0, weight=1)
-        sidebar = tk.Frame(body, bg=WHITE, padx=19, pady=12)
+        sidebar = tk.Frame(body, bg=WHITE, padx=19, pady=8)
         sidebar.grid(row=0, column=0, sticky="nsew")
         label(sidebar, "Particle setup", 18, True).pack(anchor="w")
         self.n = self.control(sidebar, "Nodes", "52", sorted(CATALOG))
@@ -430,12 +522,23 @@ class Studio:
         self.v.bind("<Return>", self.preview)
         hint = tk.Frame(sidebar, bg=WHITE)
         hint.pack(fill="x", pady=4)
-        label(hint, "20 or even 24–240", 12, color=MUTED).pack(side="left")
+        self.size_hint = label(hint, "20 or even 24–240", 12, color=MUTED)
+        self.size_hint.pack(side="left")
         load = label(hint, "Open isomer…", 12, True, ACCENT, cursor="hand2")
         load.pack(side="right")
         load.bind("<Button-1>", self.restore)
         self.action(sidebar, "Build preview", self.preview)
-        tk.Frame(sidebar, height=1, bg=LINE).pack(fill="x", pady=10)
+        self.build_btn = self.inputs[-1]
+        imports = tk.Frame(sidebar, bg=WHITE)
+        imports.pack(fill="x", pady=(5, 0))
+        self.help_btn = button(imports, "?", self.show_theory)
+        self.help_btn.configure(pady=3, padx=10, fg=ACCENT)
+        self.help_btn.pack(side="right", padx=(5, 0))
+        self.import_btn = button(imports, "Import structure…", self.open_structure)
+        self.import_btn.configure(pady=3, padx=5)
+        self.import_btn.pack(side="left", fill="x", expand=True)
+        self.inputs.extend((self.import_btn, self.help_btn))
+        tk.Frame(sidebar, height=1, bg=LINE).pack(fill="x", pady=6)
         label(sidebar, "Quick run", 18, True).pack(anchor="w")
         self.steps = self.control(sidebar, "Steps", "20000", [5000, 20000, 50000, 100000])
         self.temp = self.control(sidebar, "Temperature", "1.0")
@@ -444,8 +547,10 @@ class Studio:
               12, color=MUTED, justify="left").pack(anchor="w", pady=(10, 4))
         self.action(sidebar, "Run & analyze", lambda: self.start(True), True)
         self.action(sidebar, "Export inputs", lambda: self.start(False))
+        self.md_actions = self.inputs[-2:]
         dest = label(sidebar, "Change output location…", 12, True, ACCENT, cursor="hand2")
-        dest.pack(pady=(6, 0))
+        dest.pack(pady=(3, 0))
+        self.dest = dest
         dest.bind("<Button-1>", self.choose_path)
 
         main = tk.Frame(body, bg=WHITE, padx=14, pady=12)
@@ -507,7 +612,8 @@ class Studio:
         self.panel = PropertyPanel(pages, self.select_isomer)
         plots = tk.Frame(pages, bg=BG)
         self.finder = Finder(pages, self)
-        self.pages = [self.panel.frame, plots, self.finder.frame]
+        self.theory = TheoryPanel(pages, self.change_scale)
+        self.pages = [self.panel.frame, plots, self.finder.frame, self.theory.frame]
         for page in self.pages:
             page.place(relwidth=1, relheight=1)
         for key, title, caption in [
@@ -528,11 +634,15 @@ class Studio:
         self.preview()
 
     def switch(self, idx):
+        if idx == 2 and self.cage.import_info:
+            idx = 3
         if idx == 2:
             self.finder.activate()
         self.pages[idx].tkraise()
         for i, tab in enumerate(self.tabs):
-            tab.configure(bg=ACCENT if i == idx else WHITE, fg=WHITE if i == idx else MUTED)
+            active = i == idx or (i == 2 and idx == 3 and self.cage.import_info)
+            tab.configure(bg=ACCENT if active else WHITE, fg=WHITE if active else MUTED)
+        self.help_btn.configure(bg=ACCENT if idx == 3 else "#ffead2", fg=WHITE if idx == 3 else ACCENT)
 
     def select_isomer(self, variant):
         if self.busy:
@@ -545,6 +655,8 @@ class Studio:
         self.preview()
 
     def show_groups(self, n, current):
+        if not self.groups.winfo_manager():
+            self.groups.pack(side="bottom", fill="x", pady=(3, 0), before=self.group_caption)
         groups = representatives(n)
         count = len(groups)
         self.group_caption.configure(text=f"{count} point group{'s' if count != 1 else ''}   ·   Full census")
@@ -568,7 +680,7 @@ class Studio:
 
     def control(self, parent, title, value, options=None):
         row = tk.Frame(parent, bg=WHITE)
-        row.pack(fill="x", pady=(6, 0))
+        row.pack(fill="x", pady=(4, 0))
         label(row, title, 13).pack(side="left", padx=(0, 12))
         widget = ttk.Combobox(row, width=10, values=options, font=("Segoe UI", -14)) if options else ttk.Entry(
             row, width=12, font=("Segoe UI", -14))
@@ -584,7 +696,7 @@ class Studio:
         self.inputs.append(b)
 
     def update_variants(self, event=None):
-        if self.busy:
+        if self.busy or (self.cage and self.cage.import_info):
             return
         n = self.n.get().strip()
         if n.isdigit() and int(n) in CATALOG:
@@ -594,7 +706,7 @@ class Studio:
                 self.preview()
 
     def preview(self, event=None, *, keep_search=False):
-        if self.busy:
+        if self.busy or (self.cage and self.cage.import_info):
             return False
         try:
             n, variant = int(self.n.get()), int(self.v.get())
@@ -608,6 +720,11 @@ class Studio:
             self.features = self.selected_face = None
             self.axis_index = 0
         self.cage, self.result = cage, None
+        self.catalogue_selection = (n, variant)
+        self.tabs[2].configure(text="Find isomers")
+        self.size_hint.configure(text="20 or even 24–240")
+        self.build_btn.configure(text="Build preview", command=self.preview)
+        self.generate_btn.configure(command=self.generate)
         self.panel.update(cage, props, rows)
         self.show_groups(n, props["point_group"])
         if not keep_search:
@@ -625,6 +742,17 @@ class Studio:
 
     def refresh_generation(self):
         n, group = self.cage.n, self.current_group
+        if self.cage.import_info:
+            self.n.configure(state="disabled")
+            self.v.configure(state="disabled")
+            self.possible.configure(text=f"Imported · {group}\n{n//2-10} hexagons")
+            self.generate_btn.configure(text="?  Import details", command=self.show_theory,
+                                        state="disabled" if self.busy else "normal")
+            self.theory.scale.configure(state="disabled" if self.busy else "readonly")
+            for b in self.md_actions:
+                b.configure(state="normal" if not self.busy and self.cage.import_info["compatible"]
+                            else "disabled")
+            return
         count = CENSUS[n][group]
         loaded = len(self.library.loaded(n, group))
         self.possible.configure(text=f"Possible isomers · {group}\n{count:,}")
@@ -644,7 +772,7 @@ class Studio:
         self.refresh_generation()
 
     def generate(self):
-        if self.busy:
+        if self.busy or self.cage.import_info:
             return
         if (self.n.get().strip(), self.v.get().strip()) != (str(self.cage.n), str(self.cage.variant)):
             self.preview()
@@ -671,6 +799,107 @@ class Studio:
         self.status.configure(text=f"MP{cage.n} · {self.current_group} · {cage.variant:02d} saved in isomers   /   "
                                    "Ready to export or run.")
 
+    def show_theory(self):
+        if self.busy:
+            return
+        if not self.cage.import_info:
+            self.theory.update(self.cage)
+        self.switch(3)
+
+    def open_structure(self):
+        if self.busy:
+            return
+        path = filedialog.askopenfilename(title="Import a closed MP structure",
+                                          filetypes=[("MP structures", "*.pdb *.xyz *.data *.lmp *.lammps *.obj *.wrl *.vrml"),
+                                                     ("All files", "*.*")])
+        if path:
+            self.import_structure(path)
+
+    def import_structure(self, path, component=None):
+        if self.busy:
+            return
+        self.set_busy(True)
+        self.status.configure(text="Reading structure   /   Checking bonds, faces and distances…", fg=ACCENT)
+        self.import_path = path
+        self.job = self.pool.submit(load_external, path, component=component)
+        self.root.after(50, self.finish_import)
+
+    def finish_import(self):
+        if not self.job.done():
+            self.root.after(50, self.finish_import)
+            return
+        self.set_busy(False)
+        try:
+            cage, props = self.job.result()
+        except ComponentRequired as exc:
+            self.status.configure(text="Choose a PDB residue to import.")
+            name = simpledialog.askstring("PDB selection", "Enter a residue ID from this file\n"
+                                          + ", ".join(exc.names[:12]), initialvalue=exc.names[0],
+                                          parent=self.root)
+            if name and name.strip():
+                self.import_structure(self.import_path, name.strip())
+            else:
+                self.status.configure(text="Import cancelled.")
+            return
+        except Exception as exc:
+            self.error(exc)
+            return
+        self.show_external(cage, props)
+
+    def show_external(self, cage, props, topic=None):
+        self.cage, self.result = cage, None
+        self.features = self.selected_face = None
+        self.axis_index = 0
+        self.current_group = props["point_group"]
+        self.n.set(cage.n)
+        self.v.set("File")
+        self.size_hint.configure(text="External cage")
+        self.build_btn.configure(text="Back to catalogue", command=self.back_to_catalogue)
+        self.tabs[2].configure(text="Import details")
+        self.panel.update(cage, props, {0: props})
+        self.theory.update(cage, topic=topic)
+        self.msd_caption.configure(text=self.default_caption)
+        self.heat.set(False)
+        if self.mode.get() == "Bond energy":
+            self.mode.set(VIEWS[0])
+        self.mode.configure(values=VIEWS)
+        for widget in self.group_buttons.values():
+            widget.destroy()
+        self.group_buttons.clear()
+        self.groups.pack_forget()
+        d = cage.import_info["initial"]
+        self.group_caption.configure(text=f"Bonds   {d['min_bond']:.3f} – {d['max_bond']:.3f} σ"
+                                          f"   ·   Mean {d['mean_bond']:.3f} σ")
+        self.refresh_generation()
+        self.switch(3)
+        self.title.configure(text=f"MP{cage.n}   /   File")
+        self.info.configure(text=f"{cage.n} nodes    ·    {len(cage.edges)} bonds    ·    Initial geometry")
+        ok = cage.import_info["compatible"]
+        self.status.configure(text="Import checked   /   Select ? for formulas and file details." if ok else
+                              "Preview only   /   Check compatibility and scale before export.",
+                              fg=ACCENT if ok else "#aa402e")
+        self.redraw()
+
+    def change_scale(self, event=None):
+        if self.busy or not self.cage.import_info:
+            return
+        mode = ("mp", "original")[self.theory.scale.current()]
+        if mode != self.cage.import_info["mode"]:
+            cage = rescale(self.cage, mode)
+            self.show_external(cage, properties(cage), "Scale" if cage.import_info["compatible"]
+                               else "Compatibility")
+
+    def back_to_catalogue(self, selection=None):
+        if self.busy:
+            return
+        n, variant = selection or self.catalogue_selection
+        self.n.set(n)
+        self.v.set(variant)
+        self.cage = None
+        for widget in self.inputs:
+            widget.configure(state="normal")
+        self.preview()
+
     def restore(self, event=None):
         if self.busy:
             return
@@ -680,16 +909,17 @@ class Studio:
                                           filetypes=[("MP Studio JSON", "*.json")])
         if path:
             try:
-                cage, _ = self.library.restore(path)
+                cage, props = self.library.restore(path)
             except (ValueError, OSError) as exc:
                 self.error(exc)
                 return
-            self.n.set(cage.n)
-            self.v.set(cage.variant)
-            self.preview()
+            if cage.import_info:
+                self.show_external(cage, props)
+            else:
+                self.back_to_catalogue((cage.n, cage.variant))
 
     def start(self, run):
-        if not self.preview():
+        if self.busy or (not self.cage.import_info and not self.preview()):
             return
         try:
             self.folder = export(self.cage, self.path, int(self.steps.get()),
@@ -719,7 +949,12 @@ class Studio:
             self.error(exc)
             return
         summary = self.result["summary"]
-        self.panel.update(self.cage, summary["particle_properties"], self.library.rows(self.cage.n))
+        props = summary["particle_properties"]
+        if self.cage.import_info:
+            self.theory.update(self.cage, summary["shape_retention"], "Shape retention")
+            self.panel.update(self.cage, props, {0: props})
+        else:
+            self.panel.update(self.cage, props, self.library.rows(self.cage.n))
         self.info.configure(text=f"{self.cage.n} nodes   ·   {len(self.cage.edges)} bonds   ·   Last frame\n"
                                  f"Mean Rg {summary['mean_rg']:.3f} σ   ·   Max bond {summary['max_bond']:.3f} σ\n"
                                  f"Mean bond energy {summary['mean_bond_energy']:.3f} ε", justify="left")
@@ -789,7 +1024,8 @@ class Studio:
             text = (f"Uniform radius   ·   {r.mean():.3f} σ" if r.max()-r.min() <= 1e-8 else
                     f"{r.min():.3f} σ   ·   Radial CV {cv:.2f}%   ·   {r.max():.3f} σ")
         elif mode == "Equivalent faces":
-            self.hit_map = Image.new("L", (2*w, 2*h))
+            # MP540 has 272 faces. An 8-bit image aliases IDs above 255.
+            self.hit_map = Image.new("I", (2*w, 2*h))
             hint = "Click a face  ·  Drag to rotate"
             families = self.features[0]
             if selected is None:
@@ -886,6 +1122,9 @@ def main():
     parser.add_argument("--generate", action="store_true", help="Generate another isomer in --group")
     parser.add_argument("--generation-seed", type=int, help="Optional search seed, independent of MD")
     parser.add_argument("--from-model", type=Path, help="Rebuild a saved isomer or model.json")
+    parser.add_argument("--import-structure", type=Path, help="Import a PDB, XYZ, LAMMPS, OBJ or WRL cage")
+    parser.add_argument("--component", help="PDB HET residue, e.g. 60C:A:101")
+    parser.add_argument("--scale", choices=["auto", "original", "mp"], help="External coordinate scale")
     parser.add_argument("--steps", type=int, default=20000)
     parser.add_argument("--temp", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=198098)
@@ -894,7 +1133,19 @@ def main():
     args = parser.parse_args()
     if args.generation_seed is not None and not args.generate:
         parser.error("--generation-seed needs --generate")
-    if args.from_model:
+    if (args.scale or args.component) and not args.import_structure:
+        parser.error("--component and --scale require --import-structure")
+    if args.import_structure:
+        if any((args.from_model, args.nodes is not None, args.isomer is not None, args.group,
+                args.generate, args.list_groups)):
+            parser.error("--import-structure supplies the size and topology")
+        try:
+            cage, _ = load_external(args.import_structure, args.scale or "auto", args.component)
+            if not cage.import_info["compatible"]:
+                parser.error("Incompatible starting distances. Inspect the preview in Studio.")
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+    elif args.from_model:
         if any((args.nodes is not None, args.isomer is not None, args.group, args.generate, args.list_groups)):
             parser.error("--from-model supplies the size and topology")
         try:
