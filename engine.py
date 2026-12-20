@@ -13,7 +13,7 @@ from cage import CENSUS
 from external import aligned_rmsd, compatible, distances, write_recipe
 from properties import Mesh, properties
 
-VERSION = "0.8"
+VERSION = "0.85"
 DT = 0.002
 WARMUP = 5000
 STRIDE = 50

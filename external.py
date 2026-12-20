@@ -166,6 +166,13 @@ def fit_explanation(cage):
                  "when absent. Excludes water. No atomic radii.")
     source = (f"{d['filename']} · {d['selection']} · {d['sites']} sites. {desc} "
               "Only the shape is used. There is no atom-to-bead mapping or chemical model.")
+    if "shape" in d:
+        from shapes import NOTES, PROFILE_URL, title
+        source = (f"{title(d['shape'])} · {d['selection']}. {NOTES[d['shape']]} "
+                  "The target is exported as target.obj. Dimensions are rescaled to MP units.")
+        if d["shape"] == "biconcave":
+            source += (" With u = r/3.9 and center factor f, the total thickness is "
+                       "√(1−u²) (0.81 f + 7.83 u² − 4.39 u⁴). " + PROFILE_URL)
     if direct:
         method = (f"Split or collapse edges until the surface has {cage.n//2+2} vertices. "
                   f"Improve spacing on the mesh. Its {cage.n} triangles give one bead each. "
@@ -199,6 +206,14 @@ def fit_explanation(cage):
                  "point on the other mesh. Divide √mean(d²) by the RMS radius of the target samples. "
                  f"Error {d['relative_error']:.2%}, RMS {d['fidelity_rmsd_sigma']:.4f} σ, "
                  f"largest sampled gap {d['peak_error_sigma']:.4f} σ. Compare to the selected surface only.")
+    if d.get("shape") == "biconcave":
+        t = d["thickness"]
+        error += f"\nCenter / rim thickness · target {t['target_ratio']:.3f}. "
+        if t["fit_ratio"] is None:
+            error += "Ambiguous cross section. Try a higher resolution."
+        else:
+            error += (f"Initial fit {t['fit_ratio']:.3f}. Center {t['center_sigma']:.3f} σ. "
+                      f"Mean rim {t['rim_sigma']:.3f} σ over 32 cuts at the target peak radius.")
     return [("Source", source), ("Connectivity", method), ("Topology", topology),
             ("Scale", scale), ("Shape fidelity", error)]
 

@@ -254,6 +254,10 @@ def overlay_points(cage):
 
 
 def write_profile(folder, cage):
+    if "shape" in cage.import_info:
+        from shapes import obj_bytes
+        info = cage.import_info
+        (folder / "target.obj").write_bytes(obj_bytes(info["shape"], info["parameters"]))
     if "target_cells" in cage.import_info:
         info = cage.import_info
         ref = Surface(np.asarray(info["target_points"])[info["target_cells"]])
@@ -285,8 +289,28 @@ def measure(cage, info, xyz, reference=None):
                 relative_error=rms/float(np.sqrt(np.mean(ref**2))),
                 peak_error_sigma=float(np.max(np.abs(delta))), offset=xyz.mean(axis=0).tolist())
     cage.xyz = xyz-xyz.mean(axis=0)
+    if info.get("shape") == "biconcave":
+        from shapes import biconcave_profile
+        info["thickness"] = biconcave_profile(cage, xyz, info)
     cage.import_info = info
     return cage, properties(cage)
+
+
+def fit_direct(raw, info, n, surface):
+    points, cells, origin, surface, radius = envelope(raw, surface, direct=True)
+    area = Surface(points[cells]).area.sum()
+    scale = np.sqrt(n*3*np.sqrt(3)*1.39**2/(4*area))
+    points *= scale
+    target = Surface(points[cells])
+    sites, triangles = triangulate(points, cells, target, n)
+    edges, faces = dual_graph(n, triangles)
+    initial = target.closest(sites[triangles].mean(axis=1))
+    xyz = relax(None, initial, edges, faces, target)
+    info.update(mode="remesh", surface=surface, method="adaptive", origin=origin.tolist(),
+                sites=len(raw.points), area=float(area), scale=float(scale), alpha_radius=radius,
+                target_points=points.tolist(), target_cells=cells.tolist())
+    cage = Cage(n, 0, [], edges, faces, xyz, source="remesh")
+    return measure(cage, info, xyz, target)
 
 
 def remesh(path, n=180, method="adaptive", surface="auto", chain=None):
@@ -296,20 +320,7 @@ def remesh(path, n=180, method="adaptive", surface="auto", chain=None):
     if surface == "alpha" and method != "adaptive":
         raise ValueError("Choose Adaptive for an alpha shape.")
     if method == "adaptive" and (surface in ("mesh", "alpha") or (surface == "auto" and raw.faces)):
-        points, cells, origin, surface, radius = envelope(raw, surface, direct=True)
-        area = Surface(points[cells]).area.sum()
-        scale = np.sqrt(n*3*np.sqrt(3)*1.39**2/(4*area))
-        points *= scale
-        target = Surface(points[cells])
-        sites, triangles = triangulate(points, cells, target, n)
-        edges, faces = dual_graph(n, triangles)
-        initial = target.closest(sites[triangles].mean(axis=1))
-        xyz = relax(None, initial, edges, faces, target)
-        info.update(mode="remesh", surface=surface, method=method, origin=origin.tolist(),
-                    sites=len(raw.points), area=float(area), scale=float(scale), alpha_radius=radius,
-                    target_points=points.tolist(), target_cells=cells.tolist())
-        cage = Cage(n, 0, [], edges, faces, xyz, source="remesh")
-        return measure(cage, info, xyz, target)
+        return fit_direct(raw, info, n, surface)
     tri, origin, surface = envelope(raw, surface)
     a, b, c = tri.transpose(1, 0, 2)
     areas = np.linalg.norm(np.cross(b-a, c-a), axis=1)/2
@@ -356,6 +367,18 @@ def restore_remesh(data):
             if (type(info["template"]) is not int or not 1 <= info["template"] <= len(CATALOG[n])
                     or sorted(edges) != sorted(build(n, info["template"]).edges)):
                 raise ValueError("Invalid template or edges.")
+        if "shape" in info:
+            from shapes import mesh, parameters, param_text
+            key = info["shape"]
+            values = parameters(key, info["parameters"])
+            vertices, triangles = mesh(key, values)
+            origin = np.asarray(info["origin"], dtype=float)
+            stored = np.asarray(info["target_points"], dtype=float)
+            if (info["surface"] != "mesh" or origin.shape != (3,) or stored.shape != vertices.shape
+                    or not np.array_equal(info["target_cells"], triangles)
+                    or not np.allclose(stored/info["scale"]+origin, vertices, atol=1e-8, rtol=0)):
+                raise ValueError("Inconsistent library shape.")
+            info.update(parameters=values, selection=param_text(key, values))
         if not np.isclose(info["scale"]**2 * info["area"], n*3*np.sqrt(3)*1.39**2/4):
             raise ValueError("Inconsistent remesh scale.")
         graph = nx.Graph()

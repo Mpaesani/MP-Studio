@@ -1,10 +1,10 @@
-# MP Studio v0.8
+# MP Studio v0.85
 
-Build a flexible nanoparticle from a fullerene graph or the shape of an external structure. Inspect the geometry, export a ready-to-run LAMMPS input and test how the shell deforms. MP Studio works offline through a desktop interface and a command line. The [MetaParticle model](https://doi.org/10.1063/5.0232274) represents a deformable shell as a network of beads joined by elastic bonds.
+Build a flexible nanoparticle from a fullerene graph, a parametric shape or an external structure. Inspect the geometry, export a ready-to-run LAMMPS input and test how the shell deforms. MP Studio works offline through a desktop interface and a command line. The [MetaParticle model](https://doi.org/10.1063/5.0232274) represents a deformable shell as a network of beads joined by elastic bonds.
 
-**New in v0.8** · [Remesh a shape](#remesh-a-shape) directly on a closed surface, including deep bends. Try a banana, a 3D star or a U. For point clouds, try **Alpha shape** to infer a concave surface. [Import](#import-a-structure) still preserves an existing fullerene cage. Both workflows have a **?** next to each measurement.
+**New in v0.85** · Use the [Shape Library](#shape-library) to fit one of eight parametric surfaces without an input file. Adjust the proportions, check the target overlay and measure how the shell relaxes. [Remesh](#remesh-a-shape) and [Import](#import-a-structure) still accept external files.
 
-[Get started](#get-started) · [How the fit works (PDF)](docs/How-the-fit-works.pdf) · [Try a PDB](#one-pdb-two-models) · [Find isomers](#find-isomers) · [Run the MP60 example](#try-mp60) · [Census data](census.csv) · [Output files](#output-files)
+[Get started](#get-started) · [MP180 gallery](#mp180-gallery) · [How the fit works (PDF)](docs/How-the-fit-works.pdf) · [Try a PDB](#one-pdb-two-models) · [Find isomers](#find-isomers) · [Run the MP60 example](#try-mp60) · [Census data](census.csv) · [Output files](#output-files)
 
 | Initial MP60 | Mean energy per bond |
 |:---:|:---:|
@@ -35,6 +35,57 @@ python studio.py --nodes 52 --isomer 2 --steps 20000 --temp 1 --seed 198098 --ru
 ```
 
 To run the exported simulation separately, use `lmp -in run.in` in a fresh copy of the output directory with the matching data file. This produces the raw outputs. MP Studio computes the plots and CSVs when it launches a simulation itself.
+
+## Shape Library
+
+1. Select **Shape Library…** in the top bar. Choose a shape. The orange preview shows the target before remeshing.
+2. Set **Target nodes** and adjust the sliders. Start at 180 nodes for curved shapes. Other valid sizes are 20 and every even number from 24 to 240. **Reset** restores the selected shape's proportions.
+3. Select **Build MP**. Use **Target overlay** to inspect the initial fit. **Shape details** explains the construction, distance checks and errors. Select **Edit shape…** to adjust the same target or **Back to catalogue** to return.
+4. **Export inputs** saves the unscaled target as `target.obj` and the fitted MP as a LAMMPS data file. Reopen `model.json` through **Open isomer…** to recover the editable settings and initial network.
+
+![Parametric Shape Library with eight targets and a banana preview](docs/shape-library.png)
+
+### MP180 gallery
+
+These are the initial fitted networks for all eight default shapes. Each has 180 beads and 270 bonds. The images use independent scales. In Studio, select **Open isomer…**, open a JSON file in [examples/shapes](examples/shapes) and select **Edit shape…** to change its proportions. The files include the reference mesh and bead coordinates, so you can open them offline without LAMMPS.
+
+| [Sphere](examples/shapes/sphere.json) | [Ellipsoid](examples/shapes/ellipsoid.json) | [Capsule](examples/shapes/capsule.json) | [Banana](examples/shapes/banana.json) |
+|:---:|:---:|:---:|:---:|
+| ![Spherical MP180](docs/shapes/sphere.png) | ![Ellipsoidal MP180](docs/shapes/ellipsoid.png) | ![Capsule MP180](docs/shapes/capsule.png) | ![Banana MP180](docs/shapes/banana.png) |
+| **[Star](examples/shapes/star.json)** | **[Biconcave](examples/shapes/biconcave.json)** | **[Helix](examples/shapes/helix.json)** | **[U-bend](examples/shapes/u.json)** |
+| ![Five-pointed MP180](docs/shapes/star.png) | ![Biconcave MP180](docs/shapes/biconcave.png) | ![Helical MP180](docs/shapes/helix.png) | ![U-shaped MP180](docs/shapes/u.png) |
+
+### Build or reopen a shape
+
+To export the saved banana, change its bend and tip asymmetry, or try a finer biconcave mesh, run these examples from the project directory. Each command writes to a separate output folder. Append `--run` for a LAMMPS quick check.
+
+```sh
+python studio.py --from-model examples/shapes/banana.json
+python studio.py --shape banana --nodes 180 --param bend=150 --param taper=0.2
+python studio.py --shape biconcave --nodes 240
+python studio.py --shape helix --nodes 180 --param turns=1.5 --param pitch=2.4
+```
+
+Use `--shape` with a name below. The default resolution is 180 nodes. Repeat `--param` to change more than one setting.
+
+| Target | CLI parameters and defaults | Meaning |
+|---|---|---|
+| Sphere | `sphere` | Unit sphere. Use the catalogue to select a specific graph symmetry. |
+| Ellipsoid | `ellipsoid`, `length=1.8`, `height=0.85` | Semiaxes relative to a unit width semiaxis. |
+| Capsule | `capsule`, `aspect=2.5` | Total length divided by diameter, including rounded ends. |
+| Banana | `banana`, `bend=190`, `taper=0.15` | Bend in degrees and tip asymmetry. |
+| Star | `star`, `tips=5`, `depth=0.36` | Number of tips and radial modulation. |
+| Biconcave | `biconcave`, `center=1` | Factor on the central thickness coefficient. |
+| Helix | `helix`, `turns=1.75`, `pitch=2.6` | Turns and axial rise per turn in tube diameters. |
+| U-bend | `u`, `arms=3.75` | Straight arm length in tube radii. |
+
+The library uses the same direct adaptive remeshing and MP dynamics as v0.8. Each bead has three bonds. The graph and ring sizes can change when you adjust a shape. Small networks may lose details or fail the initial distance checks. In that case try more nodes or reduce the complexity. The target exerts no force during minimization or dynamics.
+
+### A reference for the biconcave profile
+
+At `center=1`, Studio takes the proportions of the [Evans and Fung erythrocyte profile](https://pubmed.ncbi.nlm.nih.gov/4635577/) with the [parameters used in Eq. 25](https://pmc.ncbi.nlm.nih.gov/articles/PMC4975752/). For u = r/3.9, the reference thickness is √(1 − u²) (0.81 + 7.83 u² − 4.39 u⁴). Studio scales the entire surface to reduced units. Other center factors multiply only the 0.81 coefficient.
+
+**Shape fidelity** compares the initial MP thickness at the center with the average over 32 vertical cuts at the radius of maximum target thickness. The dimensionless center-to-rim ratio of the analytic profile is about 0.316. A larger ratio means a shallower central depression. Ambiguous intersections are flagged. The global surface error can miss this local discrepancy. This geometric comparison makes no assumption of erythrocyte elasticity, membrane structure, size or motility.
 
 ## Remesh a shape
 
@@ -274,6 +325,7 @@ The time origins and neighboring lags overlap. A high R² does not establish a d
 
 | Files | Contents |
 |---|---|
+| target.obj | Unscaled Shape Library surface before fitting. Open it with **Remesh…** to try another resolution or use **Open isomer…** on the JSON to edit the library parameters. |
 | MP52.data (or other size), run.in, model.json | Initial geometry, interactions, face cycles, edges, seeds, timing and particle properties. Catalogue models store a face spiral. Imports store source IDs and coordinates. Remeshed models store fitted coordinates, network, offset and a reference mesh or radii. Both file modes retain the SHA-256 digest. |
 | import_recipe.txt | File-specific calculations, source identification, checks and references. For preserved cages only, bead i corresponds to `import_info.node_ids[i−1]`. |
 | surface_profile.csv | For direct fits, 2,048 samples with nearest points and distances in σ. Rows with from_fit = 0 start on the target, rows with 1 on the initial MP. |

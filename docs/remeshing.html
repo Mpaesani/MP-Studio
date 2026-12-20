@@ -13,12 +13,14 @@ img{width:100%;height:auto} figcaption{font-size:.9em;color:#555}
 figure{margin:1rem 0} li{margin:.5rem 0}
 </style>
 <main>
-<header>MP STUDIO &nbsp; / &nbsp; V0.8</header>
+<header>MP STUDIO &nbsp; / &nbsp; V0.85</header>
 <h1>How the fit works</h1>
 <p>Choose <b>Import</b> to keep the positions and connections of a fullerene cage. Choose <b>Remesh</b> to build a new network on a target surface. You choose the number of beads N. A good fit to that surface can still deform in a quick run.</p>
 <figure><img src="remesh-u.png" alt="The 180-bead U with teal samples of the original mesh">
 <figcaption>U.obj in Adaptive mode. The teal dots sample the front half of the target. Orange beads form the new shell.</figcaption></figure>
 <h2>1 &nbsp; Define the target</h2>
+<p><b>Shape Library</b> generates a closed mesh directly from the selected proportions. The preview shows this target. Adaptive fitting builds an MP on the mesh. Use Target overlay to compare them and Edit shape to change the parameters. The exported <code>target.obj</code> can also be opened with Remesh.</p>
+<p>For <b>Biconcave</b> the two faces are at z = ±T/2. With u = r/3.9 and center factor f, T = √(1 − u²) (0.81 f + 7.83 u² − 4.39 u⁴). The default f = 1 uses the <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC4975752/">erythrocyte profile in Eq. 25</a>. All dimensions are rescaled. The fit measures the distance between the two intersections of a vertical line with the fitted shell. Divide center thickness by the average thickness from 32 evenly spaced cuts at the radius of maximum T. This compares the initial proportions only. The MP retains its original mechanics.</p>
 <p><b>Convex hull</b> encloses the selected points with the smallest convex polyhedron. The ray origin is the mean of its vertices. Interior sites have no influence. Missing regions, cavities and gaps between components are filled. An outlier may change the result substantially.</p>
 <p>For PDB files, use the first model and the requested chain, or all chains by default. Keep blank or A alternate locations, omit water and hydrogen or deuterium, and prefer ATOM records. HETATM records are a fallback when no ATOM sites remain. Atomic sizes, chemistry, biological assemblies and CONECT records play no role.</p>
 <p><b>Mesh faces</b> uses the supplied OBJ or VRML surface. Studio triangulates polygons from their first vertex. Triangulate complex polygons before export. Use a single closed, consistently wound surface with no through holes. Auto uses faces when present and reports a failure if they are unusable. Adaptive supports deep bends, including a central gap like the U. A torus, an open sheet or multiple separate shells cannot be reproduced in v0.8.</p>

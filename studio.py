@@ -18,6 +18,8 @@ from isomers import Library, candidate
 from explorer import Filters
 from external import explanation, face_counts, load_external, rescale
 from remesh import remesh
+import shapes
+from render import shape_preview
 from structure_io import ComponentRequired
 from properties import principal_axes, properties, radial_distances, symmetry_features
 from render import particle, chart, save_images, ACCENT, INK, AXIS_COLORS, VIEWS, unique_axis
@@ -390,7 +392,8 @@ class TheoryPanel:
         self.frame = tk.Frame(parent, bg=WHITE, padx=14, pady=10)
         head = tk.Frame(self.frame, bg=WHITE)
         head.pack(fill="x")
-        label(head, "Structure import", 16, True).pack(side="left")
+        self.heading = label(head, "Structure import", 16, True)
+        self.heading.pack(side="left")
         self.scale = ttk.Combobox(head, state="readonly", width=12, font=("Segoe UI", -13),
                                   values=("MP scale", "Keep scale"))
         self.scale.pack(side="right")
@@ -461,6 +464,12 @@ class TheoryPanel:
                 values["Shape fidelity"] = f"Radial error {info['relative_error']:.2%}"
             if not topic and info["compatible"]:
                 topic = "Shape fidelity"
+        self.shape = info.get("shape") if info else None
+        self.heading.configure(text="Shape Library" if self.shape else "Structure import")
+        if self.shape:
+            self.file.configure(text=shapes.title(self.shape)+"   /   MP"+str(cage.n))
+            self.selection.configure(text=info["selection"])
+            values["Source"] = "Parametric"
         for key, widget in self.metrics.items():
             value = values.get(key, "—")
             widget.configure(text=value, fg="#aa402e" if value == "Preview only" else INK)
@@ -470,7 +479,9 @@ class TheoryPanel:
         for name, b in self.buttons.items():
             b.configure(bg=ACCENT if key == name else "#ffead2", fg=WHITE if key == name else INK)
         self.topic.configure(text=key)
-        if self.fitted and key in ("Source", "Connectivity", "Topology", "Scale", "Shape fidelity"):
+        if self.shape == "biconcave" and key == "Source":
+            link, self.url = "Erythrocyte profile · Eq. 25", shapes.PROFILE_URL
+        elif self.fitted and key in ("Source", "Connectivity", "Topology", "Scale", "Shape fidelity"):
             link, self.url = "How the fit works · offline", (ROOT / "docs" / "remeshing.html").as_uri()
         elif self.pdb and key in ("Source", "Connectivity"):
             link = "wwPDB · CONECT records"
@@ -486,6 +497,115 @@ class TheoryPanel:
         self.text.delete("1.0", "end")
         self.text.insert("1.0", self.content[key])
         self.text.configure(state="disabled")
+
+
+class ShapeDialog:
+    """Choose a target and adjust its proportions before creating the MP."""
+    def __init__(self, app):
+        self.app = app
+        window = self.window = tk.Toplevel(app.root, bg=WHITE, padx=20, pady=16)
+        window.title("Shape Library")
+        window.transient(app.root)
+        window.resizable(False, False)
+        header = tk.Frame(window, bg=WHITE)
+        header.pack(fill="x", pady=(0, 12))
+        label(header, "Shape Library", 21, True).pack(side="left")
+        self.nodes = ttk.Combobox(header, values=[60, 120, 180, 240], width=6, font=("Segoe UI", -14))
+        self.nodes.pack(side="right")
+        label(header, "Target nodes", 14, True).pack(side="right", padx=10)
+        left = tk.Frame(window, bg=WHITE)
+        left.pack(side="left", anchor="n")
+        right = tk.Frame(window, bg=WHITE, width=336, height=430)
+        right.pack(side="left", padx=(18, 0), anchor="n")
+        right.pack_propagate(False)
+        self.buttons = {}
+        self.presets = {key: shapes.parameters(key) for key in shapes.SHAPES}
+        for i, key in enumerate(shapes.SHAPES):
+            icon = ImageTk.PhotoImage(shape_preview(key, self.presets[key], (122, 64)))
+            border = tk.Frame(left, bg=LINE, padx=2, pady=2)
+            border.grid(row=i//2, column=i%2, padx=3, pady=3, sticky="nsew")
+            b = button(border, shapes.title(key), lambda name=key: self.select(name))
+            b.configure(image=icon, compound="top", bg=WHITE, padx=5, pady=3,
+                        highlightthickness=0, font=("Segoe UI", -13, "bold"))
+            b.image = icon
+            b.pack(fill="both", expand=True)
+            self.buttons[key] = b
+        self.heading = label(right, "", 17, True, ACCENT)
+        self.heading.pack(anchor="w")
+        self.preview = tk.Label(right, bg=WHITE, bd=0)
+        self.preview.pack(fill="x", pady=4)
+        self.note = label(right, "", 13, color=MUTED, justify="left", anchor="w", wraplength=324)
+        self.note.pack(fill="x")
+        footer = tk.Frame(right, bg=WHITE)
+        footer.pack(side="bottom", fill="x", pady=(4, 6))
+        button(footer, "Reset", self.reset).pack(side="left", padx=(0, 8))
+        self.build = button(footer, "Build MP", self.submit, True)
+        self.build.pack(side="right", expand=True, fill="x")
+        self.fields = tk.Frame(right, bg=WHITE)
+        self.fields.pack(fill="x", pady=5)
+        current = app.cage.import_info or {}
+        self.nodes.set(app.cage.n if "shape" in current else 180)
+        if "shape" in current:
+            self.presets[current["shape"]] = dict(current["parameters"])
+        self.select(current.get("shape", "banana"))
+        window.bind("<Return>", self.submit)
+        window.bind("<Escape>", lambda event: window.destroy())
+        window.update_idletasks()
+        x = app.root.winfo_rootx()+(app.root.winfo_width()-window.winfo_width())//2
+        y = app.root.winfo_rooty()+(app.root.winfo_height()-window.winfo_height())//2
+        window.geometry(f"+{max(0, x)}+{max(0, y)}")
+        window.grab_set()
+        window.focus_set()
+
+    def select(self, key):
+        self.key = key
+        for name, b in self.buttons.items():
+            b.master.configure(bg=ACCENT if name == key else LINE)
+            b.configure(fg=ACCENT if name == key else INK)
+        self.heading.configure(text=shapes.title(key)+"   /   Target")
+        self.note.configure(text=shapes.NOTES[key])
+        for widget in self.fields.winfo_children():
+            widget.destroy()
+        self.sliders = {}
+        for name, spec in shapes.SHAPES[key].items():
+            row = tk.Frame(self.fields, bg=WHITE)
+            row.pack(fill="x")
+            label(row, spec.label, 13, True).pack(side="left")
+            value = label(row, "", 13, True, ACCENT)
+            value.pack(side="right")
+            slider = tk.Scale(self.fields, from_=spec.minimum, to=spec.maximum,
+                              resolution=spec.step, orient="horizontal", showvalue=False,
+                              bg=WHITE, troughcolor="#ffead2", highlightthickness=0, bd=0,
+                              activebackground=ACCENT, sliderlength=18, width=12)
+            slider.set(self.presets[key][name])
+            value.configure(text=f"{self.presets[key][name]:g}")
+            slider.configure(command=lambda x, k=name, v=value: self.adjust(k, float(x), v))
+            slider.pack(fill="x", pady=(2, 6))
+            self.sliders[name] = slider
+        self.draw()
+
+    def adjust(self, name, x, label_widget):
+        self.presets[self.key][name] = x
+        label_widget.configure(text=f"{x:g}")
+        self.draw()
+
+    def draw(self):
+        image = shape_preview(self.key, self.presets[self.key], (324, 144))
+        self.preview.photo = ImageTk.PhotoImage(image)
+        self.preview.configure(image=self.preview.photo)
+
+    def reset(self):
+        self.presets[self.key] = shapes.parameters(self.key)
+        self.select(self.key)
+
+    def submit(self, event=None):
+        if self.nodes.get().strip() not in {str(n) for n in CATALOG}:
+            messagebox.showerror("Target nodes", "Choose 20 or even N from 24 to 240.", parent=self.window)
+            return
+        n = int(self.nodes.get())
+        values = dict(self.presets[self.key])
+        self.window.destroy()
+        self.app.fit_library(self.key, n, values)
 
 
 class Studio:
@@ -517,6 +637,10 @@ class Studio:
         label(header, "⬡", 25, True, "#ffac28").pack(side="left")
         label(header, f"  MP Studio v{VERSION}", 21, True, WHITE).pack(side="left")
         label(header, "   /   MetaParticle builder", 14, False, "#e7deda").pack(side="left")
+        self.shapes_btn = button(header, "Shape Library…", self.open_library)
+        self.shapes_btn.configure(pady=4)
+        self.shapes_btn.pack(side="left", padx=22)
+        self.inputs.append(self.shapes_btn)
         label(header, "●  LAMMPS detected" if executable() else "Export only  ·  LAMMPS not found",
               13, True, "#ffc373" if executable() else "#ffcf82").pack(side="right")
         footer = tk.Frame(root, bg=BG, padx=16, pady=10)
@@ -772,7 +896,9 @@ class Studio:
             fitted = self.cage.source == "remesh"
             self.possible.configure(text=(f"Graph · {group}\n{len(self.cage.faces)} faces" if fitted
                                           else f"Imported · {group}\n{n//2-10} hexagons"))
-            self.generate_btn.configure(text="?  Import details", command=self.show_theory,
+            library = "shape" in self.cage.import_info
+            self.generate_btn.configure(text="Edit shape…" if library else "?  Import details",
+                                        command=self.open_library if library else self.show_theory,
                                         state="disabled" if self.busy else "normal")
             self.theory.scale.configure(state="disabled" if self.busy or fitted else "readonly")
             for b in self.md_actions:
@@ -831,6 +957,18 @@ class Studio:
         if not self.cage.import_info:
             self.theory.update(self.cage)
         self.switch(3)
+
+    def open_library(self):
+        if not self.busy:
+            self.shape_dialog = ShapeDialog(self)
+
+    def fit_library(self, key, n, values):
+        if self.busy:
+            return
+        self.set_busy(True)
+        self.status.configure(text=f"Fitting {shapes.title(key)}   /   Checking MP{n} geometry…", fg=ACCENT)
+        self.job = self.pool.submit(shapes.build_shape, key, n, values)
+        self.root.after(50, self.finish_import)
 
     def open_structure(self):
         if self.busy:
@@ -944,11 +1082,12 @@ class Studio:
         self.axis_index = 0
         self.current_group = props["point_group"]
         self.n.set(cage.n)
-        self.v.set("File")
+        library = "shape" in cage.import_info
+        self.v.set("Shape" if library else "File")
         fitted = cage.source == "remesh"
         self.size_hint.configure(text="Remeshed shape" if fitted else "External cage")
         self.build_btn.configure(text="Back to catalogue", command=self.back_to_catalogue)
-        self.tabs[2].configure(text="Import details")
+        self.tabs[2].configure(text="Shape details" if library else "Import details")
         self.panel.update(cage, props, {0: props})
         self.theory.update(cage, topic=topic)
         self.msd_caption.configure(text=self.default_caption)
@@ -966,11 +1105,17 @@ class Studio:
         self.refresh_generation()
         self.switch(3)
         self.title.configure(text=f"MP{cage.n}   /   " + ("Fit" if fitted else "File"))
+        if library:
+            self.yaw, self.pitch = .25, -.30
+            self.size_hint.configure(text="Shape Library")
         self.info.configure(text=f"{cage.n} nodes    ·    {len(cage.edges)} bonds    ·    Initial geometry")
         ok = cage.import_info["compatible"]
         self.status.configure(text="Import checked   /   Select ? for formulas and file details." if ok else
                               "Preview only   /   Check compatibility and scale before export.",
                               fg=ACCENT if ok else "#aa402e")
+        if library:
+            self.status.configure(text="Shape ready   /   Check Target overlay or edit the shape." if ok else
+                                  "Preview only   /   Try more nodes or reduce the shape complexity.")
         self.redraw()
 
     def change_scale(self, event=None):
@@ -1235,6 +1380,9 @@ def main():
     parser.add_argument("--generation-seed", type=int, help="Optional search seed, independent of MD")
     parser.add_argument("--from-model", type=Path, help="Rebuild a saved isomer or model.json")
     parser.add_argument("--import-structure", type=Path, help="Import a PDB, XYZ, LAMMPS, OBJ or WRL cage")
+    parser.add_argument("--shape", choices=list(shapes.SHAPES), help="Fit a library target (default 180 nodes)")
+    parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                        help="Set a library shape parameter. Repeat for more.")
     parser.add_argument("--remesh", type=Path, help="Fit a new shell to a shape (default 180 nodes)")
     parser.add_argument("--network", choices=["adaptive", "classical"], help="Remesh topology")
     parser.add_argument("--surface", choices=["auto", "convex", "mesh", "alpha"], help="Remesh target")
@@ -1253,7 +1401,27 @@ def main():
         parser.error("--component and --scale require --import-structure")
     if (args.network or args.surface or args.chain) and not args.remesh:
         parser.error("--network, --surface and --chain require --remesh")
-    if args.remesh:
+    if args.param and not args.shape:
+        parser.error("--param requires --shape")
+    if args.shape:
+        if any((args.import_structure, args.remesh, args.from_model, args.isomer is not None,
+                args.group, args.generate, args.list_groups)):
+            parser.error("--shape supplies the geometry and network")
+        try:
+            params = {}
+            for entry in args.param:
+                name, sep, value = entry.partition("=")
+                if not sep or name in params:
+                    parser.error("Use --param NAME=VALUE once per parameter.")
+                params[name] = float(value)
+            cage, _ = shapes.build_shape(args.shape, args.nodes if args.nodes is not None else 180, params)
+            d = cage.import_info
+            print(f"{shapes.title(args.shape)}  {d['selection']}  Surface error {d['relative_error']:.2%}")
+            if not d["compatible"]:
+                parser.error("Preview only. Try more nodes or reduce the shape complexity.")
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.remesh:
         if any((args.import_structure, args.from_model, args.isomer is not None, args.group,
                 args.generate, args.list_groups)):
             parser.error("--remesh builds its own topology")

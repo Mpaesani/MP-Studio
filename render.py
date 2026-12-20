@@ -30,6 +30,34 @@ def bead(radius, tint=None):
     return Image.fromarray(np.dstack((rgb.clip(0, 255), (rho <= 1)*255)).astype("uint8"))
 
 
+def shape_preview(key, parameters, size):
+    """Shade the actual parametric target independently of the fitted bead count."""
+    from shapes import mesh
+    points, faces = mesh(key, parameters)
+    points -= points.mean(axis=0)
+    pitch = 1.06 if key == "biconcave" else .45
+    s, c = np.sin(pitch), np.cos(pitch)
+    points = points @ np.array([[1, 0, 0], [0, -c, s], [0, s, c]])
+    tri = points[faces]
+    normal = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+    normal /= np.linalg.norm(normal, axis=1)[:, None]
+    if np.sum(normal*tri.mean(axis=1)) < 0:
+        normal *= -1
+    light = np.clip(normal @ [-.38, -.56, .73], 0, 1)
+    color = [179, 68, 6]+light[:, None]*[75, 102, 14]+(light**5)[:, None]*[0, 37, 91]
+    w, h = 2*size[0], 2*size[1]
+    image = Image.new("RGB", (w, h), "white")
+    draw = ImageDraw.Draw(image)
+    xy = points[:, :2]
+    zoom = .90*min(np.array([w, h])/np.ptp(xy, axis=0))
+    xy = (xy-(xy.max(axis=0)+xy.min(axis=0))/2)*zoom+[w/2, h/2]
+    pixels = xy.round().astype(int)[faces].reshape(-1, 6).tolist()
+    colors = color.astype(int).tolist()
+    for i in np.argsort(tri[:, :, 2].mean(axis=1)):
+        draw.polygon(pixels[i], fill=tuple(colors[i]))
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
 def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=False,
              axes=False, *, mode="Original MP", family=(), selected=None,
              poles=(), hit_map=None):
@@ -39,10 +67,18 @@ def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=Fals
     draw = ImageDraw.Draw(image)
     pos = cage.xyz if result is None else result["xyz"]
     pos = pos - pos.mean(axis=0)
+    shape = (cage.import_info or {}).get("shape")
+    if shape == "biconcave":
+        pitch -= .75
+    elif shape == "helix":
+        yaw -= .15
+        pitch += .18
     s, c = np.sin(yaw), np.cos(yaw)
     t, d = np.sin(pitch), np.cos(pitch)
     rotation = np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ np.array([[1,0,0],[0,d,t],[0,-t,d]])
-    if cage.source == "remesh":
+    if shape:
+        rotation = np.diag([1., -1., -1.]) @ rotation
+    elif cage.source == "remesh":
         # Open elongated fits side-on. The saved coordinates stay in the source frame.
         _, basis = principal_axes(cage.xyz)
         basis[2] = np.cross(basis[0], basis[1])
