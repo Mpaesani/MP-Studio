@@ -1,8 +1,8 @@
-# MP Studio v0.7
+# MP Studio v0.75
 
 Build a flexible nanoparticle from a fullerene graph, inspect its geometry and export a ready-to-run LAMMPS input. MP Studio works offline and includes a desktop interface and a command line. The [MetaParticle model](https://doi.org/10.1063/5.0232274) represents a deformable shell as a network of beads joined by elastic bonds.
 
-**New in v0.7** · [Import a structure](#import-a-structure) from a PDB, XYZ, LAMMPS data, OBJ or WRL file. Inspect the selected sites, connectivity, scale and geometry checks. Press **?** beside any measurement for its formula, the numbers from your file and a link to the underlying method.
+**New in v0.75** · [Remesh a shape](#remesh-a-shape) from a point cloud or mesh. Choose the bead count and compare the fitted shell against its target. [Import](#import-a-structure) still preserves an existing fullerene cage. Both workflows have a **?** next to each measurement.
 
 [Get started](#get-started) · [Try a PDB](#import-a-structure) · [Find isomers](#find-isomers) · [Run the MP60 example](#try-mp60) · [Census data](census.csv) · [Output files](#output-files)
 
@@ -36,15 +36,45 @@ python studio.py --nodes 52 --isomer 2 --steps 20000 --temp 1 --seed 198098 --ru
 
 To run the exported simulation separately, use `lmp -in run.in` in a fresh copy of the output directory with the matching data file. This produces the raw outputs. MP Studio computes the plots and CSVs when it launches a simulation itself.
 
+## Remesh a shape
+
+1. Click **Remesh…** and choose [Waist.obj](examples/Waist.obj) for a concave surface or [Pear.xyz](examples/Pear.xyz) for a point cloud. Both synthetic examples work offline.
+2. Keep **180** nodes, **Adaptive** and **Auto**. Click **Preview shape**. Choose **Target overlay** in the viewer to compare the initial shell with the teal samples of the target. Drag to rotate. Pale blue faces have sizes other than five or six.
+3. Open **Import details** and click **?** beside **Shape fidelity** for the measured radial error. Click **How the fit works** for the [offline equations and assumptions](docs/remeshing.html). Switch to **Classical 5/6** by reopening **Remesh…** with the same file. Compare the fit, then optionally run LAMMPS to measure how much the shell deforms.
+
+![MP180 fit to the convex hull of 446 heavy ATOM sites in 5ET3](docs/remesh-5et3.png)
+
+**What gets preserved?** Remesh uses geometry only. It replaces the source connectivity and rescales the surface in reduced units. There is no chemical model or atom-to-bead correspondence. The current target sizes are 20 and even N from 24 to 240.
+
+| Choice | Interpretation |
+|---|---|
+| Auto | Use polygon faces from OBJ or VRML when present. Otherwise use the convex hull of the selected points. Invalid faces produce an error. |
+| Mesh faces | Use a single closed, consistently wound surface with one hit per ray from the mean of its vertices. Triangulate complex polygons before export. Some concavities work. Holes, overhangs hidden from the center and separate shells are unsupported. |
+| Convex hull | Fill dents, gaps and cavities. For PDB use heavy ATOM sites in the first model and optionally select a chain. HETATM sites are a fallback when there are no ATOM sites. Water is excluded. |
+| Adaptive | Distribute N/2 + 2 sites on the target, triangulate their directions and place one bead per triangle. Shared sides give bonds. Ring sizes can vary. Extended shells have no fullerene census or IPR assignment. |
+| Classical 5/6 | Project and fit the default catalogue isomer. Keep 12 pentagons and N/2 − 10 hexagons. Its graph can have higher symmetry than the fitted shape. |
+
+Both networks are planar, three-connected and trivalent. Studio checks Σₖ(6−k) Fₖ = 12 and rejects radial folds. Fitting minimizes geometry penalties before export. No target restraints are added to the dynamics. The same initial distance checks apply to both import modes.
+
+**How close is the fit?** Remesh reports √[Σ(rfit − rtarget)² / Σrtarget²] over 1,024 common directions. This compares the initial MP with the selected surface, including any convexification. **Shape retention** after a quick run is a different measurement, the aligned displacement of beads from the initial MP. A good initial fit can still relax substantially. Extended shells are experimental and the shape checks do not establish physical validity.
+
+```sh
+python studio.py --remesh examples/Waist.obj --nodes 180
+python studio.py --remesh examples/Pear.xyz --nodes 120 --network classical
+python studio.py --remesh 5ET3.pdb --surface convex --network adaptive --nodes 180 --run
+```
+
+For the [5ET3 file](https://www.rcsb.org/structure/5ET3), **Remesh** uses 446 heavy ATOM sites across both chains. **Import** selects the C60 guest as shown below. This gives two distinct models from one input.
+
 ## Import a structure
 
-1. Download [5ET3.pdb](https://files.rcsb.org/download/5ET3.pdb) from [RCSB PDB](https://www.rcsb.org/structure/5ET3). Click **Import structure…** and choose the file. The **Import details** tab should identify `60C:A:101`, a [buckminsterfullerene](https://www.rcsb.org/ligand/60C) in the deposited peptide complex. Studio selects its 60 atoms, excludes the other 475 sites and reads 90 bonds. The MP is a mechanical analogue of the selected cage.
+1. Download [5ET3.pdb](https://files.rcsb.org/download/5ET3.pdb) from [RCSB PDB](https://www.rcsb.org/structure/5ET3). Click **Import…** and choose the file. The **Import details** tab should identify `60C:A:101`, a [buckminsterfullerene](https://www.rcsb.org/ligand/60C) in the deposited peptide complex. Studio selects its 60 atoms, excludes the other 475 sites and reads 90 bonds. The MP is a mechanical analogue of the selected cage.
 2. Select **?** next to **Topology** to see how those 90 bonds give 12 pentagons and 20 hexagons. **Connectivity** explains how the graph was obtained. **Scale** shows the conversion to reduced units. This inspection works offline. Opening the reference links requires a connection.
 3. Use the viewer and **Particle Properties** as usual. **Run & analyze** adds a shape retention measurement. **Open isomer…** can reopen the exported `model.json` without the source file. **Back to catalogue** restores your previous selection.
 
 ![MP Studio displaying the C60 component of 5ET3 and its topology calculation](docs/import-5et3.png)
 
-The importer accepts a single simple, three-connected planar cage with three bonds per node and pentagonal and hexagonal faces. It preserves the supplied node positions up to centering and a single optional scale factor. It can import cages above MP240, including a 540-node JSV cylinder network. Catalogue IDs and the census still end at MP240. Imported structures stay separate from the isomer list. V0.7 does not turn a protein, an arbitrary point cloud or a triangulated surface into a new shell.
+The importer accepts a single simple, three-connected planar cage with three bonds per node and pentagonal and hexagonal faces. It preserves the supplied node positions up to centering and a single optional scale factor. It can import cages above MP240, including a 540-node JSV cylinder network. Catalogue IDs and the census still end at MP240. Imported structures stay separate from the isomer list.
 
 | Input | Interpretation |
 |---|---|
@@ -211,8 +241,9 @@ The time origins and neighboring lags overlap. A high R² does not establish a d
 
 | Files | Contents |
 |---|---|
-| MP52.data (or other size), run.in, model.json | Initial geometry, interactions, face cycles, edges, seeds, timing and particle properties. Catalogue models store a face spiral. Imports store the original selected coordinates, source IDs, SHA-256, conversion details and initial MP coordinates. |
-| import_recipe.txt | File-specific calculations, source identification, checks and references for an import. Bead i corresponds to `import_info.node_ids[i−1]`. |
+| MP52.data (or other size), run.in, model.json | Initial geometry, interactions, face cycles, edges, seeds, timing and particle properties. Catalogue models store a face spiral. Imports store source IDs and coordinates. Remeshed models store fitted coordinates, network, surface, offset and reference radii. Both file modes retain the SHA-256 digest. |
+| import_recipe.txt | File-specific calculations, source identification, checks and references. For preserved cages only, bead i corresponds to `import_info.node_ids[i−1]`. |
+| radial_profile.csv, target_overlay.png | For remeshed models, the 1,024 target and fitted radii, their signed differences and an overlay of the initial shell. |
 | retention.csv | Sample time, aligned RMSD and RMSD/Rg₀ after a run on an import. See `shape_retention` in summary.json for the mean and final measurements. |
 | particle.png, energy_map.png | Initial face colors and final geometry with mean bond energies. Energy colors run from violet (minimum) to gold (maximum), rescaled per run |
 | trajectory.lammpstrj, bonds.dump, relaxed.data | Unwrapped positions and local bond data every 50 steps including step 0 after warm-up, and final configuration |

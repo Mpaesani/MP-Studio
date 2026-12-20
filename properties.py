@@ -5,20 +5,22 @@ import numpy as np
 
 
 def automorphisms(cage, with_orientation=False):
-    """Map one oriented pentagon to all possible images in the spherical map.
+    """Map one oriented face to all possible images in the spherical map.
 
     On a 3-connected planar graph cyclic orders are unique up to global reversal.
     A directed edge and a choice of handedness therefore force the entire map.
     """
     turn, reverse = {}, {}
-    pentagons = [f for f in cage.faces if len(f) == 5]
+    counts = Counter(map(len, cage.faces))
+    k = min(counts, key=lambda size: size*counts[size])
+    candidates = [f for f in cage.faces if len(f) == k]
     for face in cage.faces:
         for i, u in enumerate(face):
             a, b = face[i-1], face[(i+1) % len(face)]
             turn[u, a], reverse[u, b] = b, a
 
     def extend(x, y, target):
-        u, v = pentagons[0][:2]
+        u, v = candidates[0][:2]
         image = [-1]*cage.n
         image[u], image[v] = x, y
         todo = [(u, v), (v, u)]
@@ -34,9 +36,9 @@ def automorphisms(cage, with_orientation=False):
                     return None
         return tuple(image) if len(set(image)) == cage.n else None
 
-    for f in pentagons:
+    for f in candidates:
         for i, x in enumerate(f):
-            for y, target in ((f[(i+1) % 5], turn), (f[i-1], reverse)):
+            for y, target in ((f[(i+1) % k], turn), (f[i-1], reverse)):
                 mapping = extend(x, y, target)
                 if mapping is not None:
                     yield (mapping, target is turn) if with_orientation else mapping
@@ -112,6 +114,9 @@ def point_group(order, sites):
 def symmetry(cage):
     group = list(automorphisms(cage))
     order = len(group)
+    if not cage.classical:
+        return dict(point_group="C1" if order == 1 else "Unclassified", group_order=order,
+                    pentagon_pairs=cage.contacts, isolated_pentagon_rule=None)
     sites = Counter()
     # Each orbit contributes once, with stabilizer order |G| / |orbit|.
     for cells in ([(i,) for i in range(cage.n)], cage.edges, cage.faces):

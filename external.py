@@ -1,5 +1,6 @@
 """Convert an external cage to reduced units without changing its shape."""
 from dataclasses import replace
+from collections import Counter
 from pathlib import Path
 
 import networkx as nx
@@ -52,6 +53,8 @@ def compatible(stats):
 
 def rescale(cage, mode):
     """Always start from the original positions to avoid accumulating error."""
+    if cage.source == "remesh":
+        raise ValueError("A remeshed surface has a fitted scale.")
     if mode not in ("auto", "original", "mp"):
         raise ValueError("Choose auto, original or mp scaling.")
     info = dict(cage.import_info)
@@ -140,9 +143,50 @@ def restore_external(data):
         raise ValueError("Invalid external model.json") from exc
 
 
+def face_counts(cage):
+    counts = Counter(map(len, cage.faces))
+    return "  ·  ".join(f"F{k} = {counts[k]}" for k in sorted(counts))
+
+
+def fit_explanation(cage):
+    d = cage.import_info
+    desc = ("Convex hull of the selected points. This bridges gaps and fills dents, holes and cavities."
+            if d["surface"] == "convex" else
+            "Closed polygon surface. Each ray from the vertex mean must meet the surface once.")
+    if d["filename"].lower().endswith(".pdb"):
+        desc += (" First model, blank/A alternate locations, heavy ATOM sites, falling back to HETATM "
+                 "when absent. Excludes water. No atomic radii.")
+    source = (f"{d['filename']} · {d['selection']} · {d['sites']} sites. {desc} "
+              "Only the shape is used. There is no atom-to-bead mapping or chemical model.")
+    if d["method"] == "adaptive":
+        method = ("Start with N/2 + 2 sites. Move each toward the mean of its nearest surface samples "
+                  "and project back, 24 times. Triangulate their unit directions. Place a bead per "
+                  "triangle and link triangles sharing an edge. Ring sizes can vary.")
+    else:
+        method = (f"Use MP{cage.n} catalogue isomer {d['template']}. Stretch the seed along the "
+                  "surface principal directions and project it onto the target. Keep its 5/6 rings.")
+    topology = ("Three bonds per bead give 2E = 3N. A planar, 3-connected spherical cage satisfies "
+                "N − E + F = 2 and Σₖ(6−k) Fₖ = 12. " + face_counts(cage) +
+                ". Symmetry refers to the graph. The fitted coordinates can break that symmetry.")
+    if not cage.classical:
+        topology += " Extended cage. Fullerene isomer counts and IPR do not apply."
+    scale = ("A is the target area. A flat hexagonal net uses 3√3 b²/4 per bead. "
+             f"With b = 1.39 σ, s = √(3√3 N b² / 4A) = {d['scale']:.6g} σ per {d['units']}. "
+             "Six fits balance bond and face distances against radial targets, penalizing "
+             "close contacts and folds. This is a geometric fit before MD.")
+    error = ("Compare rays from the same center through both triangle meshes. For 1,024 directions, "
+             "ε = √[Σ(rMP − rtarget)² / Σrtarget²]. Lower is closer. This measures the chosen "
+             f"envelope only. ε = {d['relative_error']:.2%}, RMS {d['fidelity_rmsd_sigma']:.4f} σ, "
+             f"largest sampled gap {d['peak_error_sigma']:.4f} σ. Check retention separately after MD.")
+    return [("Source", source), ("Connectivity", method), ("Topology", topology),
+            ("Scale", scale), ("Shape fidelity", error)]
+
+
 def explanation(cage=None, retention=None):
     """The same short, file-specific theory in the GUI and the exported recipe."""
     info = cage.import_info if cage else None
+    if cage and cage.source == "remesh":
+        return fit_explanation(cage) + diagnostics(info, retention)
     sections = []
     if info:
         sections.append(("Source", f"{info['filename']}\n{info['selection']}\n"
@@ -165,8 +209,9 @@ def explanation(cage=None, retention=None):
         how = ("Join consecutive polygon vertices and close each ring. Shared edges count once. "
                "Check the supplied rings against the faces of the reconstructed graph.")
     else:
-        how = ("Import a PDB, XYZ, LAMMPS data, OBJ or WRL cage. Studio keeps supplied bonds. "
-               "For point clouds it tests reciprocal nearest neighbors. No remeshing.")
+        how = ("Import keeps the bonds of a PDB, XYZ, LAMMPS data, OBJ or WRL cage. For point clouds "
+               "it tests reciprocal nearest neighbors. Choose Remesh for a new shell at a different "
+               "resolution. Adaptive remeshing allows other ring sizes. Classical keeps 5/6 rings.")
     sections.append(("Connectivity", how))
     text = ("Three bonds per node give 2E = 3N. For a closed spherical graph, N − E + F = 2. "
             "With only five- and six-sided faces, 5F₅ + 6F₆ = 2E. Thus F₅ = 12 and F₆ = N/2 − 10. "
@@ -185,6 +230,11 @@ def explanation(cage=None, retention=None):
     if info:
         text += f"\nRMSD = {info['fidelity_rmsd_sigma']:.3g} σ."
     sections.append(("Shape fidelity", text))
+    return sections + diagnostics(info, retention)
+
+
+def diagnostics(info, retention):
+    sections = []
     text = ("Studio checks 1.10 σ ≤ bond < 1.60 σ and nonbonded separation ≥ 1.90 σ. "
             "The FENE limit is 1.80 σ. Passing these checks does not prove stability.")
     if info:
@@ -207,9 +257,13 @@ def explanation(cage=None, retention=None):
 def write_recipe(folder, cage):
     sections = explanation(cage)
     text = "\n\n".join(f"{head}\n{body}" for head, body in sections)
+    mapping = ("model.json stores initial_xyz, the centering offset and 1,024 reference_radii. "
+               "See radial_profile.csv for the target, fit and signed error on each ray."
+               if cage.source == "remesh" else
+               "model.json maps bead i to import_info.node_ids[i−1]. See import_info.coordinates "
+               "for source positions.")
     text += ("\n\nSource SHA-256\n" + cage.import_info["sha256"] +
-             "\n\nmodel.json maps bead i to import_info.node_ids[i−1]. See import_info.coordinates "
-             "for source positions. For a run see retention.csv and summary.json.\n\n"
+             "\n\n" + mapping + " For a run see retention.csv and summary.json.\n\n"
              "MP model  https://doi.org/10.1063/5.0232274\n"
              "Fullerene topology  https://doi.org/10.1002/wcms.1207\n"
              "Kabsch alignment  https://doi.org/10.1107/S0567739476001873\n"

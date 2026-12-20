@@ -137,6 +137,9 @@ class Library:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("Choose a saved MP Studio model or isomer JSON file")
+        if data.get("source") == "remesh":
+            from remesh import restore_remesh
+            return restore_remesh(data)
         if "import_info" in data:
             from external import restore_external
             return restore_external(data)

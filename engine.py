@@ -13,7 +13,7 @@ from cage import CENSUS
 from external import aligned_rmsd, compatible, distances, write_recipe
 from properties import Mesh, properties
 
-VERSION = "0.7"
+VERSION = "0.75"
 DT = 0.002
 WARMUP = 5000
 STRIDE = 50
@@ -86,11 +86,14 @@ write_data relaxed.data
                 dt=DT, temperature=temp, damping=DAMP, velocity_seed=seed,
                 langevin_seed=seed+1, warmup=WARMUP, steps=steps, stride=STRIDE)
     group = meta["particle_properties"]["point_group"]
-    meta.update(point_group=group, possible_isomers=CENSUS.get(cage.n, {}).get(group),
+    meta.update(point_group=group, possible_isomers=CENSUS.get(cage.n, {}).get(group) if cage.classical else None,
                 source=cage.source, generation_seed=cage.generation_seed)
     if cage.import_info:
         meta.update(import_info=cage.import_info, initial_xyz=cage.xyz.tolist())
         write_recipe(folder, cage)
+        if cage.source == "remesh":
+            from remesh import write_profile
+            write_profile(folder, cage)
     (folder / "model.json").write_text(json.dumps(meta, indent=2))
     return folder
 

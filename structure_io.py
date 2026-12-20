@@ -163,7 +163,7 @@ def mesh_structure(points, faces, lines, label):
                      label, faces=tuple(faces))
 
 
-def obj_file(text):
+def obj_file(text, arbitrary=False):
     points, faces, lines = {}, [], []
     for line in text.splitlines():
         row = line.partition("#")[0].split()
@@ -175,7 +175,7 @@ def obj_file(text):
             indices = [int(x.split("/")[0]) for x in row[1:]]
             indices = [i if i >= 0 else len(points)+1+i for i in indices]
             if row[0] == "f":
-                if len(indices) not in (5, 6):
+                if len(indices) < 3 or (not arbitrary and len(indices) not in (5, 6)):
                     raise ValueError("OBJ faces must be pentagons or hexagons. No automatic remeshing.")
                 faces.append(indices)
             else:
@@ -185,7 +185,7 @@ def obj_file(text):
     return mesh_structure(points, faces, lines, "OBJ vertices and polygon or line indices")
 
 
-def wrl_file(text):
+def wrl_file(text, arbitrary=False):
     """Flat VRML 2 cylinder networks (JSV) or one explicit IndexedFaceSet."""
     text = re.sub(r"#[^\n]*", "", text)
     if re.search(r"\b(?:scale|scaleOrientation|center|USE)\b", text):
@@ -204,7 +204,7 @@ def wrl_file(text):
                     face = []
             else:
                 face.append(i+1)
-        if not faces or any(len(f) not in (5, 6) for f in faces):
+        if not faces or any(len(f) < 3 or (not arbitrary and len(f) not in (5, 6)) for f in faces):
             raise ValueError("VRML faces must be pentagons or hexagons.")
         return mesh_structure(dict(enumerate(pos.tolist(), 1)), faces, [], "VRML IndexedFaceSet")
 
@@ -245,7 +245,28 @@ def wrl_file(text):
                      f"{len(edges)} cylinders · merge radius {tol:.6g} file units")
 
 
-def read_structure(path, component=None):
+def pdb_shape(text, chain):
+    atoms, hetero = {}, {}
+    for line in text.splitlines():
+        record = line[:6].strip()
+        if record == "ENDMDL":
+            break
+        if record not in ("ATOM", "HETATM") or line[16] not in (" ", "A"):
+            continue
+        if chain and (line[21].strip() or "-") != chain:
+            continue
+        element = line[76:78].strip() or line[12:16].strip().lstrip("0123456789")[:1]
+        if element.upper() in ("H", "D") or line[17:20].strip() in ("HOH", "WAT", "DOD"):
+            continue
+        add_point(atoms if record == "ATOM" else hetero, int(line[6:11]),
+                  (line[30:38], line[38:46], line[46:54]))
+    if not (atoms or hetero):
+        raise ValueError("No heavy atoms found. Check the PDB chain.")
+    label = ("ATOM" if atoms else "HETATM") + (" chain "+chain if chain else " all chains")
+    return Structure(atoms or hetero, [], "coordinates", label, "Å")
+
+
+def read_structure(path, component=None, *, arbitrary=False):
     path = Path(path)
     readers = {".xyz": xyz_file, ".obj": obj_file, ".wrl": wrl_file, ".vrml": wrl_file,
                ".data": lammps_file, ".lmp": lammps_file, ".lammps": lammps_file, ".pdb": pdb_file}
@@ -257,7 +278,12 @@ def read_structure(path, component=None):
     raw = path.read_bytes()
     text = raw.decode("utf-8-sig")
     try:
-        model = reader(text, component) if reader == pdb_file else reader(text)
+        if reader == pdb_file:
+            model = (pdb_shape if arbitrary else pdb_file)(text, component)
+        elif reader in (obj_file, wrl_file):
+            model = reader(text, arbitrary)
+        else:
+            model = reader(text)
     except (IndexError, OverflowError) as exc:
         raise ValueError("Incomplete structure. Check columns and format.") from exc
     return model, {"filename": path.name, "sha256": sha256(raw).hexdigest(),

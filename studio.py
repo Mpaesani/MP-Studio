@@ -16,7 +16,8 @@ from cage import CATALOG, CENSUS, GROUPS, default_variant, representatives
 from engine import export, simulate, executable, VERSION
 from isomers import Library, candidate
 from explorer import Filters
-from external import explanation, load_external, rescale
+from external import explanation, face_counts, load_external, rescale
+from remesh import remesh
 from structure_io import ComponentRequired
 from properties import principal_axes, properties, radial_distances, symmetry_features
 from render import particle, chart, save_images, ACCENT, INK, AXIS_COLORS, VIEWS, unique_axis
@@ -121,6 +122,8 @@ class PropertyPanel:
         order = props["group_order"]
         self.group.configure(text=f"{props['point_group']}  ·  {order} operation{'s' if order != 1 else ''}")
         ipr = "IPR met" if props["isolated_pentagon_rule"] else "IPR unmet"
+        if not cage.classical:
+            ipr = "IPR n/a"
         self.pairs.configure(text=f"{props['pentagon_pairs']}  ·  {ipr}")
         for key, (initial, run) in self.cells.items():
             digits = 2 if key in ("area_sigma2", "volume_sigma3") else 4
@@ -416,7 +419,7 @@ class TheoryPanel:
         self.topic.pack(anchor="w", pady=(0, 4))
         self.reference = label(box, "", 12, True, ACCENT, cursor="hand2")
         self.reference.pack(side="bottom", anchor="w", pady=(5, 0))
-        self.reference.bind("<Button-1>", lambda event: webbrowser.open(self.url))
+        self.reference.bind("<Button-1>", lambda event: self.url and webbrowser.open(self.url))
         scroll = ttk.Scrollbar(box, orient="vertical")
         self.text = tk.Text(box, font=("Segoe UI", -13), bg=BG, fg=INK, width=1, height=3,
                             wrap="word", borderwidth=0, highlightthickness=0, spacing2=2,
@@ -429,11 +432,12 @@ class TheoryPanel:
     def update(self, cage, retention=None, topic=None):
         info = cage.import_info
         self.content = dict(explanation(cage if info else None, retention))
-        self.pdb = bool(info and info["filename"].lower().endswith(".pdb"))
-        self.scale.configure(state="readonly" if info else "disabled")
+        self.fitted = cage.source == "remesh"
+        self.pdb = bool(info and not self.fitted and info["filename"].lower().endswith(".pdb"))
+        self.scale.configure(state="readonly" if info and not self.fitted else "disabled")
         self.scale.set(("Keep scale" if info["mode"] == "original" else "MP scale") if info else "Auto")
         self.file.configure(text=info["filename"] if info else "Import a closed MP cage")
-        self.selection.configure(text=info["selection"] if info else "PDB, XYZ, LAMMPS data, OBJ or WRL")
+        self.selection.configure(text=info["selection"] if info else "Import a cage or remesh a 3D shape.")
         values = {}
         if info:
             values = {"Source": info["units"], "Connectivity": info["method"],
@@ -443,6 +447,15 @@ class TheoryPanel:
                       "Compatibility": "Passed" if info["compatible"] else "Preview only",
                       "Shape retention": (f"RMSD/Rg₀ {retention['final_relative']:.2%}"
                                           if retention else "Run to measure")}
+        if self.fitted:
+            self.scale.set("Fitted scale")
+            self.selection.configure(text=f"{info['sites']} sites · {info['selection']}")
+            values.update(Source="Convex hull" if info["surface"] == "convex" else "Mesh surface",
+                          Connectivity="Adaptive dual" if info["method"] == "adaptive" else "Classical 5/6",
+                          Topology="5/6 cage" if cage.classical else "Extended cage")
+            values["Shape fidelity"] = f"Radial error {info['relative_error']:.2%}"
+            if not topic and info["compatible"]:
+                topic = "Shape fidelity"
         for key, widget in self.metrics.items():
             value = values.get(key, "—")
             widget.configure(text=value, fg="#aa402e" if value == "Preview only" else INK)
@@ -452,7 +465,9 @@ class TheoryPanel:
         for name, b in self.buttons.items():
             b.configure(bg=ACCENT if key == name else "#ffead2", fg=WHITE if key == name else INK)
         self.topic.configure(text=key)
-        if self.pdb and key in ("Source", "Connectivity"):
+        if self.fitted and key in ("Source", "Connectivity", "Topology", "Scale", "Shape fidelity"):
+            link, self.url = "How the fit works · offline", (ROOT / "docs" / "remeshing.html").as_uri()
+        elif self.pdb and key in ("Source", "Connectivity"):
             link = "wwPDB · CONECT records"
             self.url = "https://www.wwpdb.org/documentation/file-format-content/format33/sect10.html"
         elif key in ("Connectivity", "Topology"):
@@ -461,7 +476,7 @@ class TheoryPanel:
             link, self.url = "Rigid alignment · Kabsch", "https://doi.org/10.1107/S0567739476001873"
         else:
             link, self.url = "MP model · Paesani & Ilie", "https://doi.org/10.1063/5.0232274"
-        self.reference.configure(text=link+"  ↗")
+        self.reference.configure(text=link+"  ↗" if link else "", cursor="hand2" if link else "")
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("1.0", self.content[key])
@@ -490,6 +505,7 @@ class Studio:
         self.path = ROOT / "runs"
         self.charts = {}
         self.resize = None
+        root.bind("<Destroy>", self.close, add="+")
         self.inputs = []
         header = tk.Frame(root, bg=INK, padx=22, pady=13)
         header.pack(fill="x")
@@ -534,10 +550,13 @@ class Studio:
         self.help_btn = button(imports, "?", self.show_theory)
         self.help_btn.configure(pady=3, padx=10, fg=ACCENT)
         self.help_btn.pack(side="right", padx=(5, 0))
-        self.import_btn = button(imports, "Import structure…", self.open_structure)
+        self.import_btn = button(imports, "Import…", self.open_structure)
         self.import_btn.configure(pady=3, padx=5)
         self.import_btn.pack(side="left", fill="x", expand=True)
-        self.inputs.extend((self.import_btn, self.help_btn))
+        self.remesh_btn = button(imports, "Remesh…", self.open_remesh)
+        self.remesh_btn.configure(pady=3, padx=5)
+        self.remesh_btn.pack(side="left", fill="x", expand=True, padx=(5, 0))
+        self.inputs.extend((self.import_btn, self.remesh_btn, self.help_btn))
         tk.Frame(sidebar, height=1, bg=LINE).pack(fill="x", pady=6)
         label(sidebar, "Quick run", 18, True).pack(anchor="w")
         self.steps = self.control(sidebar, "Steps", "20000", [5000, 20000, 50000, 100000])
@@ -731,7 +750,7 @@ class Studio:
             self.switch(0)
         self.msd_caption.configure(text=self.default_caption)
         self.heat.set(False)
-        if self.mode.get() == "Bond energy":
+        if self.mode.get() not in VIEWS:
             self.mode.set(VIEWS[0])
         self.mode.configure(values=VIEWS)
         self.title.configure(text=f"MP{n}   /   {variant:02d}")
@@ -745,10 +764,12 @@ class Studio:
         if self.cage.import_info:
             self.n.configure(state="disabled")
             self.v.configure(state="disabled")
-            self.possible.configure(text=f"Imported · {group}\n{n//2-10} hexagons")
+            fitted = self.cage.source == "remesh"
+            self.possible.configure(text=(f"Graph · {group}\n{len(self.cage.faces)} faces" if fitted
+                                          else f"Imported · {group}\n{n//2-10} hexagons"))
             self.generate_btn.configure(text="?  Import details", command=self.show_theory,
                                         state="disabled" if self.busy else "normal")
-            self.theory.scale.configure(state="disabled" if self.busy else "readonly")
+            self.theory.scale.configure(state="disabled" if self.busy or fitted else "readonly")
             for b in self.md_actions:
                 b.configure(state="normal" if not self.busy and self.cage.import_info["compatible"]
                             else "disabled")
@@ -815,6 +836,70 @@ class Studio:
         if path:
             self.import_structure(path)
 
+    def open_remesh(self):
+        if self.busy:
+            return
+        path = filedialog.askopenfilename(title="Choose a 3D shape to remesh",
+                                         filetypes=[("Shapes", "*.pdb *.xyz *.data *.lmp *.lammps *.obj *.wrl *.vrml"),
+                                                    ("All files", "*.*")])
+        if not path:
+            return
+        dialog = tk.Toplevel(self.root, bg=WHITE, padx=20, pady=16)
+        dialog.title("Remesh shape")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        label(dialog, "Fit a new MP shell", 18, True).pack(anchor="w")
+        label(dialog, Path(path).name, 13, True, ACCENT, wraplength=355).pack(anchor="w", pady=(3, 10))
+        fields = tk.Frame(dialog, bg=WHITE)
+        fields.pack(fill="x")
+        fields.columnconfigure(1, weight=1)
+
+        def field(row, caption, options, value):
+            label(fields, caption, 14).grid(row=row, column=0, sticky="w", padx=(0, 20), pady=5)
+            widget = ttk.Combobox(fields, values=options, state="readonly" if options else "normal",
+                                  font=("Segoe UI", -14))
+            widget.set(value)
+            widget.grid(row=row, column=1, sticky="ew")
+            return widget
+
+        nodes = field(0, "Target nodes", (), "180")
+        method = field(1, "Network", ("Adaptive", "Classical 5/6"), "Adaptive")
+        surface = field(2, "Surface", ("Auto", "Convex hull", "Mesh faces"), "Auto")
+        chain = None
+        if Path(path).suffix.lower() == ".pdb":
+            chain = field(3, "Chain (blank = all)", (), "")
+        label(dialog, "Choose 20 or even N from 24 to 240. Adaptive allows other ring sizes. "
+              "Classical keeps pentagons and hexagons. Both replace the original bonds.",
+              13, wraplength=354, justify="left").pack(anchor="w", pady=(12, 6))
+        label(dialog, "Auto uses closed OBJ or VRML faces when present. Otherwise it fits the "
+              "convex hull, filling gaps and dents. PDB uses heavy ATOM sites first.",
+              13, color=MUTED, wraplength=354, justify="left").pack(anchor="w")
+
+        def fit(event=None):
+            if nodes.get().strip() not in {str(n) for n in CATALOG}:
+                messagebox.showerror("Target nodes", "Choose 20 or even N from 24 to 240.", parent=dialog)
+                return
+            args = (int(nodes.get()), ("adaptive", "classical")[method.current()],
+                    ("auto", "convex", "mesh")[surface.current()], (chain.get().strip() or None) if chain else None)
+            dialog.destroy()
+            self.fit_shape(path, *args)
+
+        button(dialog, "Preview shape", fit, True).pack(fill="x", pady=(15, 0))
+        dialog.bind("<Return>", fit)
+        dialog.bind("<Escape>", lambda e: dialog.destroy())
+        dialog.geometry(f"+{self.root.winfo_rootx()+90}+{self.root.winfo_rooty()+80}")
+        dialog.grab_set()
+        nodes.focus_set()
+        nodes.selection_range(0, "end")
+
+    def fit_shape(self, path, n=180, method="adaptive", surface="auto", chain=None):
+        if self.busy:
+            return
+        self.set_busy(True)
+        self.status.configure(text="Remeshing   /   Fitting the surface and checking distances…", fg=ACCENT)
+        self.job = self.pool.submit(remesh, path, n, method, surface, chain)
+        self.root.after(50, self.finish_import)
+
     def import_structure(self, path, component=None):
         if self.busy:
             return
@@ -853,16 +938,17 @@ class Studio:
         self.current_group = props["point_group"]
         self.n.set(cage.n)
         self.v.set("File")
-        self.size_hint.configure(text="External cage")
+        fitted = cage.source == "remesh"
+        self.size_hint.configure(text="Remeshed shape" if fitted else "External cage")
         self.build_btn.configure(text="Back to catalogue", command=self.back_to_catalogue)
         self.tabs[2].configure(text="Import details")
         self.panel.update(cage, props, {0: props})
         self.theory.update(cage, topic=topic)
         self.msd_caption.configure(text=self.default_caption)
         self.heat.set(False)
-        if self.mode.get() == "Bond energy":
+        if self.mode.get() not in VIEWS:
             self.mode.set(VIEWS[0])
-        self.mode.configure(values=VIEWS)
+        self.mode.configure(values=(*VIEWS, "Target overlay") if fitted else VIEWS)
         for widget in self.group_buttons.values():
             widget.destroy()
         self.group_buttons.clear()
@@ -872,7 +958,7 @@ class Studio:
                                           f"   ·   Mean {d['mean_bond']:.3f} σ")
         self.refresh_generation()
         self.switch(3)
-        self.title.configure(text=f"MP{cage.n}   /   File")
+        self.title.configure(text=f"MP{cage.n}   /   " + ("Fit" if fitted else "File"))
         self.info.configure(text=f"{cage.n} nodes    ·    {len(cage.edges)} bonds    ·    Initial geometry")
         ok = cage.import_info["compatible"]
         self.status.configure(text="Import checked   /   Select ? for formulas and file details." if ok else
@@ -881,7 +967,7 @@ class Studio:
         self.redraw()
 
     def change_scale(self, event=None):
-        if self.busy or not self.cage.import_info:
+        if self.busy or not self.cage.import_info or self.cage.source == "remesh":
             return
         mode = ("mp", "original")[self.theory.scale.current()]
         if mode != self.cage.import_info["mode"]:
@@ -955,11 +1041,13 @@ class Studio:
             self.panel.update(self.cage, props, {0: props})
         else:
             self.panel.update(self.cage, props, self.library.rows(self.cage.n))
-        self.info.configure(text=f"{self.cage.n} nodes   ·   {len(self.cage.edges)} bonds   ·   Last frame\n"
+        self.run_caption = (f"{self.cage.n} nodes   ·   {len(self.cage.edges)} bonds   ·   Last frame\n"
                                  f"Mean Rg {summary['mean_rg']:.3f} σ   ·   Max bond {summary['max_bond']:.3f} σ\n"
-                                 f"Mean bond energy {summary['mean_bond_energy']:.3f} ε", justify="left")
+                                 f"Mean bond energy {summary['mean_bond_energy']:.3f} ε")
+        self.info.configure(text=self.run_caption, justify="left")
         self.switch(1)
-        self.mode.configure(values=(*VIEWS, "Bond energy"))
+        extras = ("Target overlay",) if self.cage.source == "remesh" else ()
+        self.mode.configure(values=(*VIEWS, *extras, "Bond energy"))
         self.mode.set("Bond energy")
         self.heat.set(True)
         fit = summary["diffusion_3d"]
@@ -975,6 +1063,12 @@ class Studio:
     def error(self, exc):
         self.status.configure(text="Check failed   /   " + str(exc)[:70], fg="#aa402e")
         messagebox.showerror("MP Studio", str(exc))
+
+    def close(self, event):
+        if event.widget is self.root:
+            if self.resize:
+                self.root.after_cancel(self.resize)
+            self.pool.shutdown(wait=False)
 
     def schedule(self, event):
         if event.widget is self.root:
@@ -998,6 +1092,10 @@ class Studio:
 
     def change_view(self, event=None):
         self.heat.set(self.mode.get() == "Bond energy")
+        if self.result is not None and self.cage.source == "remesh":
+            self.info.configure(text=("Initial fit and target surface\nBefore minimization and sampling\n"
+                                     "Front-facing target samples in teal" if self.mode.get() == "Target overlay"
+                                     else self.run_caption))
         self.draw()
 
     def draw(self):
@@ -1006,7 +1104,8 @@ class Studio:
             return
         mode = self.mode.get()
         energy = mode == "Bond energy" and self.result is not None
-        pos = self.cage.xyz if self.result is None else self.result["xyz"]
+        result = None if mode == "Target overlay" else self.result
+        pos = self.cage.xyz if result is None else result["xyz"]
         family, poles = (), ()
         selected = self.selected_face
         self.hit_map = None
@@ -1018,6 +1117,8 @@ class Studio:
         if energy:
             en = self.result["energy"]
             text = f"Violet   {en.min():.2f} ε     →     Gold   {en.max():.2f} ε"
+        elif mode == "Target overlay":
+            text = f"Teal target  ·  Initial fit  ·  Error {self.cage.import_info['relative_error']:.2%}"
         elif mode == "Radial distance":
             r = radial_distances(pos)
             cv = 100*r.std()/r.mean()
@@ -1032,8 +1133,9 @@ class Studio:
                 text = f"{len(set(families))} face families   ·   {self.current_group} symmetry"
             else:
                 family = families[selected]
-                kind = "pentagon" if len(self.cage.faces[selected]) == 5 else "hexagon"
-                total = 12 if kind == "pentagon" else self.cage.n//2-10
+                k = len(self.cage.faces[selected])
+                kind = {5: "pentagon", 6: "hexagon"}.get(k, f"{k}-gon")
+                total = sum(len(f) == k for f in self.cage.faces)
                 text = f"Face {selected+1}   ·   {len(family)} of {total} {kind}s in family"
                 hint = "Teal selection  ·  Orange equivalents"
         elif rotational:
@@ -1047,12 +1149,15 @@ class Studio:
             else:
                 text = f"{self.current_group} has no nontrivial rotation axis"
         elif mode == "Pentagons":
-            text = f"12 pentagons   ·   {self.cage.contacts} shared edges"
+            count = sum(len(f) == 5 for f in self.cage.faces)
+            text = f"{count} pentagons   ·   {self.cage.contacts} shared edges"
+        elif not self.cage.classical:
+            text = face_counts(self.cage)
         else:
             text = f"12 pentagons (apricot)     ·     {self.cage.n//2-10} hexagons (ivory)"
         self.hint.configure(text=hint)
         show_axes = self.axes.get() and not rotational
-        mount(self.view, particle(self.cage, self.result, self.yaw, self.pitch, (w, h),
+        mount(self.view, particle(self.cage, result, self.yaw, self.pitch, (w, h),
                                   energy, show_axes, mode=mode, family=family,
                                   selected=selected, poles=poles, hit_map=self.hit_map))
         if show_axes:
@@ -1123,6 +1228,10 @@ def main():
     parser.add_argument("--generation-seed", type=int, help="Optional search seed, independent of MD")
     parser.add_argument("--from-model", type=Path, help="Rebuild a saved isomer or model.json")
     parser.add_argument("--import-structure", type=Path, help="Import a PDB, XYZ, LAMMPS, OBJ or WRL cage")
+    parser.add_argument("--remesh", type=Path, help="Fit a new shell to a shape (default 180 nodes)")
+    parser.add_argument("--network", choices=["adaptive", "classical"], help="Remesh topology")
+    parser.add_argument("--surface", choices=["auto", "convex", "mesh"], help="Remesh target")
+    parser.add_argument("--chain", help="PDB chain for remeshing (default all)")
     parser.add_argument("--component", help="PDB HET residue, e.g. 60C:A:101")
     parser.add_argument("--scale", choices=["auto", "original", "mp"], help="External coordinate scale")
     parser.add_argument("--steps", type=int, default=20000)
@@ -1135,7 +1244,23 @@ def main():
         parser.error("--generation-seed needs --generate")
     if (args.scale or args.component) and not args.import_structure:
         parser.error("--component and --scale require --import-structure")
-    if args.import_structure:
+    if (args.network or args.surface or args.chain) and not args.remesh:
+        parser.error("--network, --surface and --chain require --remesh")
+    if args.remesh:
+        if any((args.import_structure, args.from_model, args.isomer is not None, args.group,
+                args.generate, args.list_groups)):
+            parser.error("--remesh builds its own topology")
+        try:
+            cage, _ = remesh(args.remesh, 180 if args.nodes is None else args.nodes,
+                             args.network or "adaptive", args.surface or "auto", args.chain)
+            d = cage.import_info
+            print(f"{d['sites']} sites · {d['surface']} · {d['method']} · {face_counts(cage)}")
+            print(f"Relative radial error {d['relative_error']:.2%}")
+            if not d["compatible"]:
+                parser.error("Preview only. Try another resolution or network.")
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+    elif args.import_structure:
         if any((args.from_model, args.nodes is not None, args.isomer is not None, args.group,
                 args.generate, args.list_groups)):
             parser.error("--import-structure supplies the size and topology")

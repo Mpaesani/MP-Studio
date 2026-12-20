@@ -86,13 +86,17 @@ class Cage:
     import_info: Optional[dict] = None
 
     @property
+    def classical(self):
+        return all(len(f) in (5, 6) for f in self.faces)
+
+    @property
     def contacts(self):
         return sum(k == 2 for k in Counter(
             tuple(sorted((u, v))) for f in self.faces if len(f) == 5
             for u, v in zip(f, f[1:] + f[:1])).values())
 
 
-def validate(graph, n):
+def validate(graph, n, *, extended=False):
     if (len(graph) != n or graph.number_of_edges() != 3*n//2
             or nx.number_of_selfloops(graph) or any(d != 3 for _, d in graph.degree)
             or not nx.is_connected(graph) or nx.node_connectivity(graph) != 3):
@@ -108,7 +112,9 @@ def validate(graph, n):
                 raise ValueError("Repeated vertex on a face")
             faces.append(face)
     if (len(visited) != 3*n or n - graph.number_of_edges() + len(faces) != 2
-            or Counter(map(len, faces)) != Counter({5: 12, 6: n//2-10} if n > 20 else {5: 12})):
+            or sum(6-len(f) for f in faces) != 12):
+        raise ValueError("Invalid closed spherical embedding")
+    if not extended and any(len(f) not in (5, 6) for f in faces):
         raise ValueError("Cage does not have the requested pentagon/hexagon faces")
     return faces
 

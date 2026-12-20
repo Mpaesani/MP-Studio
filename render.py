@@ -42,8 +42,18 @@ def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=Fals
     s, c = np.sin(yaw), np.cos(yaw)
     t, d = np.sin(pitch), np.cos(pitch)
     rotation = np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ np.array([[1,0,0],[0,d,t],[0,-t,d]])
+    if cage.source == "remesh":
+        # Open elongated fits side-on. The saved coordinates stay in the source frame.
+        _, basis = principal_axes(cage.xyz)
+        basis[2] = np.cross(basis[0], basis[1])
+        rotation = basis.T @ rotation
     p = pos @ rotation
     extent = np.linalg.norm(pos, axis=1).max()
+    if mode == "Target overlay":
+        from remesh import sphere
+        radii = np.asarray(cage.import_info["reference_radii"])
+        target = (sphere(len(radii))*radii[:, None]-cage.import_info["offset"]) @ rotation
+        extent = max(extent, np.linalg.norm(target, axis=1).max())
     zoom = (.38 if poles else .435)*min(w, h)/extent
     xy = p[:, :2]*zoom + [w/2, h/2]
     pts = [tuple(row) for row in xy.round().astype(int)]
@@ -77,7 +87,7 @@ def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=Fals
         elif heat or mode == "Symmetry axes":
             base = [246, 245, 248]
         else:
-            base = [255, 202, 128] if len(face) == 5 else [255, 248, 231]
+            base = {5: [255, 202, 128], 6: [255, 248, 231]}.get(len(face), [193, 224, 225])
         color = tuple(int(x*(.87+.13*z)) for x in base)
         draw.polygon(polygon, fill=color)
         for i, j in zip(face, face[1:]+face[:1]):
@@ -89,6 +99,10 @@ def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=Fals
             ball = bead(radius, tuple(tints[i]) if tints is not None else None)
             x, y = pts[i]
             image.paste(ball, (x-radius, y-radius), ball)
+    if mode == "Target overlay":
+        for x, y, z in target*zoom + [w/2, h/2, 0]:
+            if z >= 0:
+                draw.ellipse([x-3, y-3, x+3, y+3], fill="#087e87", outline="white")
     if poles:
         # The two map cells fixed by each rotation locate the ideal axis.
         center = np.array([w/2, h/2])
@@ -179,6 +193,8 @@ def chart(result, kind, size=(560, 280)):
 def save_images(folder, cage, result=None):
     if result is None:
         particle(cage, size=(900, 820)).save(folder / "particle.png")
+        if cage.source == "remesh":
+            particle(cage, size=(900, 820), mode="Target overlay").save(folder / "target_overlay.png")
     else:
         particle(cage, result, size=(900, 820), heat=True).save(folder / "energy_map.png")
         for kind in ("msd", "histogram"):
