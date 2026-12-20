@@ -46,13 +46,21 @@ def particle(cage, result=None, yaw=0.25, pitch=-0.3, size=(720, 520), heat=Fals
         # Open elongated fits side-on. The saved coordinates stay in the source frame.
         _, basis = principal_axes(cage.xyz)
         basis[2] = np.cross(basis[0], basis[1])
+        if "target_cells" in cage.import_info:
+            # Keep the source vertical on screen whenever the broad side permits.
+            z_axis = basis[2]
+            if z_axis[np.argmax(abs(z_axis))] < 0:
+                z_axis = -z_axis
+            up = [0, 0, 1] if abs(z_axis[1]) > .95 else [0, 1, 0]
+            horizontal = np.cross(z_axis, up)
+            horizontal /= np.linalg.norm(horizontal)
+            basis = np.array([horizontal, np.cross(z_axis, horizontal), z_axis])
         rotation = basis.T @ rotation
     p = pos @ rotation
     extent = np.linalg.norm(pos, axis=1).max()
     if mode == "Target overlay":
-        from remesh import sphere
-        radii = np.asarray(cage.import_info["reference_radii"])
-        target = (sphere(len(radii))*radii[:, None]-cage.import_info["offset"]) @ rotation
+        from remesh import overlay_points
+        target = overlay_points(cage) @ rotation
         extent = max(extent, np.linalg.norm(target, axis=1).max())
     zoom = (.38 if poles else .435)*min(w, h)/extent
     xy = p[:, :2]*zoom + [w/2, h/2]

@@ -10,6 +10,7 @@ from cage import CATALOG, Cage, build, default_variant, validate
 from external import compatible, distances
 from properties import properties
 from structure_io import read_structure
+from surface import Surface, alpha_shape, checked, coverage, triangulate
 
 
 def unit(x):
@@ -54,13 +55,17 @@ def radii(tri, directions):
     return np.asarray(result)
 
 
-def envelope(raw, surface):
+def envelope(raw, surface, *, direct=False):
     pts = np.array(list(raw.points.values()), dtype=float)
     if (len(pts) < 4 or not np.isfinite(pts).all()
             or np.linalg.matrix_rank(pts-pts.mean(axis=0)) < 3):
         raise ValueError("Need at least four finite, non-coplanar sites.")
     if surface == "auto":
         surface = "mesh" if raw.faces else "convex"
+    if surface == "alpha":
+        vertices, cells, radius = alpha_shape(pts)
+        origin = vertices.mean(axis=0)
+        return vertices-origin, cells, origin, surface, radius
     if surface == "mesh":
         if not raw.faces:
             raise ValueError("Mesh mode needs closed OBJ or VRML faces. Use convex for sites.")
@@ -75,9 +80,17 @@ def envelope(raw, surface):
         if (any(count != 1 or (j, i) not in sides for (i, j), count in sides.items())
                 or len(set(i for i, j in sides))-len(sides)//2+len(raw.faces) != 2):
             raise ValueError("Use one closed, consistently wound genus-zero mesh or select Convex.")
-        origin = pts[np.unique(triangles)].mean(axis=0)
+        ids, inv = np.unique(np.asarray(triangles).ravel(), return_inverse=True)
+        origin = pts[ids].mean(axis=0)
+        if direct:
+            vertices, cells = pts[ids]-origin, inv.reshape(-1, 3)
+            checked(vertices, cells)
+            return vertices, cells, origin, surface, None
         tri = pts[triangles]-origin
-        check_surface(tri)
+        try:
+            check_surface(tri)
+        except ValueError as exc:
+            raise ValueError("Classical fitting needs one hit per ray. Choose Adaptive for deep bends.") from exc
     elif surface == "convex":
         try:
             hull = ConvexHull(pts)
@@ -112,6 +125,11 @@ def dual(n, tri, areas):
         means = np.column_stack([np.bincount(nearest, v) for v in points.T])/sizes[:, None]
         sites = project(tri, means)
     cells = ConvexHull(unit(sites)).simplices
+    edges, faces = dual_graph(n, cells)
+    return edges, faces, project(tri, sites[cells].mean(axis=1))
+
+
+def dual_graph(n, cells):
     if len(cells) != n:
         raise ValueError("Degenerate triangulation. Try another resolution.")
     sides = {}
@@ -123,11 +141,11 @@ def dual(n, tri, areas):
     graph.add_edges_from(sides.values())
     faces = validate(graph, n, extended=True)
     edges = sorted(graph.edges)
-    return edges, faces, project(tri, sites[cells].mean(axis=1))
+    return edges, faces
 
 
-def relax(tri, start, edges, faces):
-    """Alternate radial targets and elastic regularization, keeping the graph fixed."""
+def relax(tri, start, edges, faces, target_surface=None):
+    """Alternate surface targets and elastic regularization before MD only."""
     n = len(start)
     terms = [(a, b, 1.39, 12.) for a, b in edges]
     for f in faces:
@@ -164,6 +182,8 @@ def relax(tri, start, edges, faces):
         vec = delta*(deriv/np.maximum(d, 1e-12))[:, None]
         drift = p-anchor
         grad = np.column_stack([np.bincount(i, x, n)-np.bincount(j, x, n) for x in vec.T])
+        if target_surface is not None:
+            return .5*(np.dot(err, deriv)+weight*np.sum(drift**2)), (grad+weight*drift).ravel()
         centers = (collect(cell, p[left], len(faces))/sizes)[cell]
         cross = np.cross(p[left], p[right])
         deficit = np.minimum(sign*np.sum(centers*cross, axis=1)-.25, 0)
@@ -176,12 +196,25 @@ def relax(tri, start, edges, faces):
         return .5*energy, (grad+drift).ravel()
 
     p = start
-    for _ in range(6):
-        anchor = project(tri, p)
+    if target_surface is not None:
+        samples = target_surface.sample(8192)
+        weight = 3.
+    for _ in range(8 if target_surface is not None else 6):
+        anchor = target_surface.closest(p) if target_surface is not None else project(tri, p)
+        if target_surface is not None:
+            local, total = coverage(p, samples, cap=4)
+            strength = .7*(total*n/len(samples)).clip(0, 1)
+            anchor += strength[:, None]*(local-anchor)
         fit = minimize(loss, p.ravel(), jac=True, method="L-BFGS-B", options={"maxiter": 180})
         if not np.isfinite(fit.fun):
             raise ValueError("Geometry fit failed. Try another resolution.")
         p = fit.x.reshape(n, 3)
+    if target_surface is not None and not compatible(distances(p, edges)):
+        # A final geometric pass prioritizes acceptable distances over target coverage.
+        anchor, weight = p.copy(), 1.
+        fit = minimize(loss, p.ravel(), jac=True, method="L-BFGS-B", options={"maxiter": 180})
+        if np.isfinite(fit.fun):
+            p = fit.x.reshape(n, 3)
     return p
 
 
@@ -192,19 +225,60 @@ def fitted_radii(cage, xyz):
     return radii(tri, sphere(1024))
 
 
+def surface_profile(cage, xyz, reference):
+    """Check the fitted polygon fans and sample distances in both directions."""
+    # Planarity checks can return a different face order or reverse all cycles
+    # after reload. Fix the sample ordering independently of those choices.
+    faces = sorted(cage.faces, key=sorted)
+    centers = [xyz[sorted(f)].mean(axis=0) for f in faces]
+    points = np.vstack((xyz, centers))
+    cells = np.array([(cage.n+k, i, j) for k, f in enumerate(faces)
+                      for i, j in zip(f, f[1:]+f[:1])])
+    checked(points, cells)
+    cells[:, 1:] = np.sort(cells[:, 1:], axis=1)
+    fitted = Surface(points[cells[np.lexsort(cells.T[::-1])]])
+    samples = []
+    for source, target in ((reference, fitted), (fitted, reference)):
+        p = source.sample(seed=801 if source is reference else 802)
+        q = target.closest(p)
+        samples.append(np.column_stack((p, q, np.linalg.norm(q-p, axis=1))))
+    return np.vstack(samples)
+
+
+def overlay_points(cage):
+    info = cage.import_info
+    if "target_cells" in info:
+        return Surface(np.asarray(info["target_points"])[info["target_cells"]]).sample(seed=801)-info["offset"]
+    ref = np.asarray(info["reference_radii"])
+    return sphere(len(ref))*ref[:, None]-info["offset"]
+
+
 def write_profile(folder, cage):
+    if "target_cells" in cage.import_info:
+        info = cage.import_info
+        ref = Surface(np.asarray(info["target_points"])[info["target_cells"]])
+        profile = surface_profile(cage, cage.xyz+info["offset"], ref)
+        np.savetxt(folder / "surface_profile.csv", np.column_stack((np.repeat([0, 1], 1024), profile)),
+                   header="from_fit,x,y,z,nearest_x,nearest_y,nearest_z,distance_sigma", comments="", delimiter=",")
+        return
     ref = np.asarray(cage.import_info["reference_radii"])
     fitted = fitted_radii(cage, cage.xyz+cage.import_info["offset"])
     np.savetxt(folder / "radial_profile.csv", np.column_stack((sphere(1024), ref, fitted, fitted-ref)),
                header="dx,dy,dz,target_sigma,fit_sigma,delta_sigma", comments="", delimiter=",")
 
 
-def measure(cage, info, xyz):
+def measure(cage, info, xyz, reference=None):
     # Use the same origin and scale for both surfaces. Never align away a shape error.
-    ref = np.asarray(info["reference_radii"], dtype=float)
-    if ref.shape != (1024,) or not np.isfinite(ref).all() or ref.min() <= 0:
-        raise ValueError("Invalid reference radii.")
-    delta = fitted_radii(cage, xyz)-ref
+    if reference is not None:
+        profile = surface_profile(cage, xyz, reference)
+        samples = profile[:1024, :3]
+        ref = np.linalg.norm(samples-samples.mean(axis=0), axis=1)
+        delta = profile[:, -1]
+    else:
+        ref = np.asarray(info["reference_radii"], dtype=float)
+        if ref.shape != (1024,) or not np.isfinite(ref).all() or ref.min() <= 0:
+            raise ValueError("Invalid reference radii.")
+        delta = fitted_radii(cage, xyz)-ref
     rms = float(np.sqrt(np.mean(delta**2)))
     stats = distances(xyz, cage.edges)
     info.update(initial=stats, compatible=compatible(stats), fidelity_rmsd_sigma=rms,
@@ -219,6 +293,23 @@ def remesh(path, n=180, method="adaptive", surface="auto", chain=None):
     if n not in CATALOG:
         raise ValueError("Choose 20 or even N from 24 to 240.")
     raw, info = read_structure(path, chain, arbitrary=True)
+    if surface == "alpha" and method != "adaptive":
+        raise ValueError("Choose Adaptive for an alpha shape.")
+    if method == "adaptive" and (surface in ("mesh", "alpha") or (surface == "auto" and raw.faces)):
+        points, cells, origin, surface, radius = envelope(raw, surface, direct=True)
+        area = Surface(points[cells]).area.sum()
+        scale = np.sqrt(n*3*np.sqrt(3)*1.39**2/(4*area))
+        points *= scale
+        target = Surface(points[cells])
+        sites, triangles = triangulate(points, cells, target, n)
+        edges, faces = dual_graph(n, triangles)
+        initial = target.closest(sites[triangles].mean(axis=1))
+        xyz = relax(None, initial, edges, faces, target)
+        info.update(mode="remesh", surface=surface, method=method, origin=origin.tolist(),
+                    sites=len(raw.points), area=float(area), scale=float(scale), alpha_radius=radius,
+                    target_points=points.tolist(), target_cells=cells.tolist())
+        cage = Cage(n, 0, [], edges, faces, xyz, source="remesh")
+        return measure(cage, info, xyz, target)
     tri, origin, surface = envelope(raw, surface)
     a, b, c = tri.transpose(1, 0, 2)
     areas = np.linalg.norm(np.cross(b-a, c-a), axis=1)/2
@@ -256,7 +347,7 @@ def restore_remesh(data):
                 or len(edges) != n*3//2 or any(type(i) is not int for e in edges for i in e)
                 or set(i for e in edges for i in e) != set(range(n))
                 or info["method"] not in ("adaptive", "classical") or info["mode"] != "remesh"
-                or info["surface"] not in ("mesh", "convex") or type(info["sites"]) is not int
+                or info["surface"] not in ("mesh", "convex", "alpha") or type(info["sites"]) is not int
                 or not all(isinstance(info[k], str) for k in ("filename", "sha256", "units", "selection"))
                 or not all(type(info[k]) in (float, int) and np.isfinite(info[k]) and info[k] > 0
                            for k in ("scale", "area"))):
@@ -272,6 +363,18 @@ def restore_remesh(data):
         graph.add_edges_from(edges)
         faces = validate(graph, n, extended=info["method"] == "adaptive")
         cage = Cage(n, 0, [], edges, faces, xyz, source="remesh")
+        if "target_cells" in info or info["surface"] == "alpha":
+            if info["method"] != "adaptive" or info["surface"] == "convex":
+                raise ValueError("Inconsistent target surface.")
+            if info["surface"] == "alpha" and not 0 < info["alpha_radius"] < np.inf:
+                raise ValueError("Invalid alpha radius.")
+            points = np.asarray(info["target_points"], dtype=float)
+            cells = np.asarray(info["target_cells"])
+            checked(points, cells)
+            target = Surface(points[cells])
+            if not np.isclose(target.area.sum(), info["area"]*info["scale"]**2):
+                raise ValueError("Inconsistent target area.")
+            return measure(cage, info, xyz+offset, target)
         return measure(cage, info, xyz+offset)
     except (TypeError, KeyError, IndexError, OverflowError, np.linalg.LinAlgError) as exc:
         raise ValueError("Invalid remeshed model.json") from exc

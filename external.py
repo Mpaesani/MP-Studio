@@ -153,12 +153,24 @@ def fit_explanation(cage):
     desc = ("Convex hull of the selected points. This bridges gaps and fills dents, holes and cavities."
             if d["surface"] == "convex" else
             "Closed polygon surface. Each ray from the vertex mean must meet the surface once.")
+    direct = "target_cells" in d
+    if direct:
+        desc = ("Direct fit to a closed, connected mesh. Deep bends are allowed. "
+                "The shell must have no through holes or self-intersections.")
+        if d["surface"] == "alpha":
+            desc = (f"Alpha surface from points. Selected radius {d['alpha_radius']:.5g} {d['units']}. "
+                    "Keep small-circumsphere tetrahedra and check for one closed boundary. "
+                    "The inferred surface can bridge gaps or round corners.")
     if d["filename"].lower().endswith(".pdb"):
         desc += (" First model, blank/A alternate locations, heavy ATOM sites, falling back to HETATM "
                  "when absent. Excludes water. No atomic radii.")
     source = (f"{d['filename']} · {d['selection']} · {d['sites']} sites. {desc} "
               "Only the shape is used. There is no atom-to-bead mapping or chemical model.")
-    if d["method"] == "adaptive":
+    if direct:
+        method = (f"Split or collapse edges until the surface has {cage.n//2+2} vertices. "
+                  f"Improve spacing on the mesh. Its {cage.n} triangles give one bead each. "
+                  "Shared triangle sides give three bonds per bead. Ring sizes can vary.")
+    elif d["method"] == "adaptive":
         method = ("Start with N/2 + 2 sites. Move each toward the mean of its nearest surface samples "
                   "and project back, 24 times. Triangulate their unit directions. Place a bead per "
                   "triangle and link triangles sharing an edge. Ring sizes can vary.")
@@ -178,6 +190,15 @@ def fit_explanation(cage):
              "ε = √[Σ(rMP − rtarget)² / Σrtarget²]. Lower is closer. This measures the chosen "
              f"envelope only. ε = {d['relative_error']:.2%}, RMS {d['fidelity_rmsd_sigma']:.4f} σ, "
              f"largest sampled gap {d['peak_error_sigma']:.4f} σ. Check retention separately after MD.")
+    if direct:
+        scale = (f"Match target area A to a hexagonal net with b = 1.39 σ. "
+                 f"s = √(3√3 N b² / 4A) = {d['scale']:.6g} σ per {d['units']}. "
+                 "Eight geometric fits use closest points and local surface samples. "
+                 "The target is removed before LAMMPS starts. The shell can deform freely.")
+        error = ("Sample 1,024 points by area on each surface. Measure each distance d to the closest "
+                 "point on the other mesh. Divide √mean(d²) by the RMS radius of the target samples. "
+                 f"Error {d['relative_error']:.2%}, RMS {d['fidelity_rmsd_sigma']:.4f} σ, "
+                 f"largest sampled gap {d['peak_error_sigma']:.4f} σ. Compare to the selected surface only.")
     return [("Source", source), ("Connectivity", method), ("Topology", topology),
             ("Scale", scale), ("Shape fidelity", error)]
 
@@ -262,6 +283,10 @@ def write_recipe(folder, cage):
                if cage.source == "remesh" else
                "model.json maps bead i to import_info.node_ids[i−1]. See import_info.coordinates "
                "for source positions.")
+    if "target_cells" in cage.import_info:
+        mapping = ("model.json stores the reference mesh in reduced units and the centering offset. "
+                   "surface_profile.csv contains 1,024 samples per direction. from_fit = 0 starts "
+                   "on the target and 1 starts on the fitted shell. All coordinates are in σ.")
     text += ("\n\nSource SHA-256\n" + cage.import_info["sha256"] +
              "\n\n" + mapping + " For a run see retention.csv and summary.json.\n\n"
              "MP model  https://doi.org/10.1063/5.0232274\n"

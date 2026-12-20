@@ -13,41 +13,48 @@ img{width:100%;height:auto} figcaption{font-size:.9em;color:#555}
 figure{margin:1rem 0} li{margin:.5rem 0}
 </style>
 <main>
-<header>MP STUDIO &nbsp; / &nbsp; V0.75</header>
+<header>MP STUDIO &nbsp; / &nbsp; V0.8</header>
 <h1>How the fit works</h1>
 <p>Choose <b>Import</b> to keep the positions and connections of a fullerene cage. Choose <b>Remesh</b> to build a new network on a target surface. You choose the number of beads N. A good fit to that surface can still deform in a quick run.</p>
-<figure><img src="remesh-5et3.png" alt="The initial 180-bead shell overlaid with teal samples of the target hull">
-<figcaption>5ET3 in Adaptive mode. The teal dots sample the front half of the target envelope. Orange beads form the new shell.</figcaption></figure>
+<figure><img src="remesh-u.png" alt="The 180-bead U with teal samples of the original mesh">
+<figcaption>U.obj in Adaptive mode. The teal dots sample the front half of the target. Orange beads form the new shell.</figcaption></figure>
 <h2>1 &nbsp; Define the target</h2>
 <p><b>Convex hull</b> encloses the selected points with the smallest convex polyhedron. The ray origin is the mean of its vertices. Interior sites have no influence. Missing regions, cavities and gaps between components are filled. An outlier may change the result substantially.</p>
 <p>For PDB files, use the first model and the requested chain, or all chains by default. Keep blank or A alternate locations, omit water and hydrogen or deuterium, and prefer ATOM records. HETATM records are a fallback when no ATOM sites remain. Atomic sizes, chemistry, biological assemblies and CONECT records play no role.</p>
-<p><b>Mesh faces</b> uses the supplied OBJ or VRML surface. Studio triangulates each polygon from its first vertex. Triangulate complex polygons before export. The surface must be closed and consistently wound. Each ray from the mean of the used vertices must meet the surface once. A waist or shallow dent can work. A torus, an open sheet or multiple separate shells cannot be reproduced by this model. Auto uses faces when present and reports a failure if they are unusable. Select Convex hull explicitly to fill a dent.</p>
-<p>In both modes the surface is centered. For a triangle with vertices in the rows of T and unit ray d, compute w = d T⁻¹. A forward hit has nonnegative weights and radius r = 1 / Σ wᵢ. Samples on a shared edge have the same radius.</p>
+<p><b>Mesh faces</b> uses the supplied OBJ or VRML surface. Studio triangulates polygons from their first vertex. Triangulate complex polygons before export. Use a single closed, consistently wound surface with no through holes. Auto uses faces when present and reports a failure if they are unusable. Adaptive supports deep bends, including a central gap like the U. A torus, an open sheet or multiple separate shells cannot be reproduced in v0.8.</p>
+<p><b>Alpha shape</b> uses points alone. Studio computes Delaunay tetrahedra and keeps those with circumsphere radius ≤ R. It scans candidate radii in increasing order from the smallest that covers every point. The candidates combine radius quantiles and logarithmic spacing. To avoid numerical cracks, flat slivers with at least three included neighbors can be filled. Studio checks the boundary for a single closed, connected surface of genus zero and uses the first passing candidate. The reported R is in file units, equivalent to α = R² in the squared-radius convention. This heuristic may smooth details, bridge gaps or fail. Inspect the target overlay. For known faces, prefer Mesh faces.</p>
+<p><b>Radial fits</b> apply to Convex hull and Classical 5/6. Each ray from the chosen center must meet the surface once. For a triangle with vertices in the rows of T and unit ray d, compute w = d T⁻¹. A forward hit has nonnegative weights and radius r = 1 / Σ wᵢ. Samples on a shared edge have the same radius.</p>
 <h2>2 &nbsp; Set a length scale</h2>
 <p>A regular hexagon with side b has area 3√3 b²/2. Six vertices shared by three faces give two beads per hexagon. For target area A the starting scale is</p>
 <aside>s = √[3√3 N b² / (4 A)] &nbsp; with b = 1.39 σ.</aside>
 <p>This flat-net estimate sets a size in reduced units. Curvature, ring sizes and fitting change the actual bond lengths. The original size in ångströms is not preserved.</p>
 <h2>3 &nbsp; Choose the network</h2>
-<p><b>Adaptive.</b> Start from M = N/2 + 2 Fibonacci directions. Sample 256 M points uniformly over triangle area using random seed 75. Assign samples to their nearest site in 3D, move each site to its sample mean, then project radially onto the surface. Repeat 24 times. Triangulate the resulting unit directions using their convex hull. Place a bead at each projected triangle centroid and connect pairs of triangles with a common side.</p>
+<p><b>Adaptive on mesh faces or alpha shapes.</b> Starting on the triangulated surface, split long edges or collapse short ones until M = N/2 + 2 vertices remain. A collapse requires exactly two shared neighbors. Twelve rounds of local edge flips and smoothing favor short diagonals and balanced degrees. Project the sites onto their nearest surface triangles. The local smoothing target blends 25% neighbor mean and 75% weighted mean of nearby surface samples. Points farther from their nearest site receive weight d². Move 55% toward the blend before projecting. Place one bead at the nearest surface point to each triangle centroid.</p>
+<p><b>Adaptive on convex hulls.</b> Start from M = N/2 + 2 Fibonacci directions. Sample 256 M points uniformly over triangle area using random seed 75. Assign samples to their nearest site in 3D, move each site to its sample mean, then project radially onto the surface. Repeat 24 times. Triangulate the resulting unit directions using their convex hull. Place a bead at each projected triangle centroid.</p>
 <p>For the triangular mesh, 3T = 2E and M − E + T = 2, so T = 2M − 4 = N. Its dual has exactly three neighbors per bead. Ring size equals the degree at the corresponding site. Planarity, three-connectivity and the Euler relation are checked again on the dual.</p>
 <aside>Σₖ (6−k) Fₖ = 12. For example, a shell with two squares, 26 pentagons, 46 hexagons and 18 heptagons gives 4 + 26 − 18 = 12.</aside>
 <p><b>Classical 5/6.</b> Start from the default catalogue isomer at N. Stretch the seed along the principal directions of the area-weighted triangle centers, then project onto the target. Keeping its graph guarantees 12 pentagons and N/2 − 10 hexagons. The graph symmetry can exceed the geometric symmetry of the fit. Studio does not search for the globally best isomer or orientation.</p>
 <h2>4 &nbsp; Fit the initial bead positions</h2>
-<p>Run six cycles of radial reprojection and L-BFGS minimization at fixed connectivity. In each cycle aᵢ is the projected target of bead i. Each term below contributes half its weighted squared residual, in reduced units.</p>
+<p>At fixed connectivity the geometry fitter uses L-BFGS. Each term below contributes half its weighted squared residual in reduced units. Radial fits use six projections and direct fits use eight.</p>
+<p>Direct fits project each bead to its closest point Pᵢ on the target. Draw 8,192 area samples with seed 80 and assign each sample to its nearest bead. Let Cᵢ be their weighted mean with weights min(d², 4) and Wᵢ the sum of those weights. Set βᵢ = 0.7 min(1, N Wᵢ / 8192). The local target is aᵢ = (1−βᵢ) Pᵢ + βᵢ Cᵢ. This gives uncovered features, such as star tips, more influence. If distances still fail, one final geometric pass uses the current bead positions as targets with weight 1.</p>
 <ul>
-<li>Position relative to aᵢ, weight 1.</li>
+<li>Position relative to aᵢ, weight 3 for direct fits or 1 for radial projections.</li>
 <li>Bond length relative to b, weight 12.</li>
 <li>Face diagonal spanning j steps in a k-gon relative to b sin(πj/k) / sin(π/k), weight 0.45.</li>
 <li>Nonbonded separation below 2.01, weight 40 for the shortfall.</li>
-<li>Oriented triple product of face center and consecutive bead positions below 0.25, weight 20 for the shortfall. This discourages inverted triangles.</li>
+<li>Radial fits only. Oriented triple product of face center and consecutive bead positions below 0.25, weight 20 for the shortfall. This discourages inverted triangles.</li>
 </ul>
-<p>Each fitted face is triangulated about its mean. Oriented triangles must retain a common sign and cover 4π steradians. These geometric penalties end before LAMMPS starts. The shell can relax freely.</p>
+<p>Each fitted face is triangulated about its mean. Direct fits are screened for triangle intersections and manifold connectivity. Radial fits must retain a common sign and cover 4π steradians.</p>
+<aside>All geometric penalties end before LAMMPS starts. The MP uses the same FENE bonds, pair interactions and Langevin + NVE settings as the catalogue. It can bend, open or collapse freely.</aside>
 <h2>5 &nbsp; Read the three checks</h2>
-<p><b>Shape fidelity.</b> Sample the initial shell and target on the same 1,024 Fibonacci rays. Using the same origin and scale, compute</p>
+<p><b>Surface error for direct fits.</b> Draw 1,024 area-weighted points from each surface, independently of fitting, using seeds 801 for the target and 802 for the fit. Find the closest point on the opposite triangle mesh. For these 2,048 distances d and the 1,024 target samples x, report</p>
+<aside>ε = √mean(d²) / √mean(|x − x̄|²).</aside>
+<p>See <code>surface_profile.csv</code> for coordinates and distances in σ. A row with from_fit = 0 starts on the target. A row with 1 starts on the initial shell. The maximum gap is sampled. Small features may be missed. For an alpha shape, the metric compares the shell with the inferred boundary.</p>
+<p><b>Radial error for radial fits and v0.75 models.</b> Sample the initial shell and target on the same 1,024 Fibonacci rays. Using the same origin and scale, compute</p>
 <aside>ε = √[ Σ (r<sub>fit</sub> − r<sub>target</sub>)² / Σ r<sub>target</sub>² ].</aside>
 <p>Smaller is better. A low average can hide a large local gap. In <code>radial_profile.csv</code> a positive delta means the fit extends beyond the target. For a convex hull, this test cannot reveal a lost cavity.</p>
 <p><b>Compatibility.</b> Initial bonds must be at least 1.10 σ and below 1.60 σ. Other pairs must be separated by at least 1.90 σ. Passing these checks permits export and a quick run. It gives no stability guarantee.</p>
 <p><b>Shape retention.</b> Compare each sampled frame with the fitted starting cage by bead ID after removing translation and proper rotation. RMSD/Rg₀ measures relative motion and includes thermal fluctuations. A large value can occur even for a faithful initial fit.</p>
-<p>See <a href="../remesh.py">remesh.py</a> for the fitting implementation and <a href="../external.py">external.py</a> for the distance and alignment checks.</p>
+<p>See <a href="../surface.py">surface.py</a> for surface operations, <a href="../remesh.py">remesh.py</a> for fitting and <a href="../external.py">external.py</a> for distance and alignment checks. For background, see the CGAL introductions to <a href="https://doc.cgal.org/latest/Alpha_shapes_3/">alpha shapes</a> and <a href="https://doc.cgal.org/latest/PMP_Remeshing/">local remeshing</a>. Studio implements its own algorithms with NumPy and SciPy.</p>
 </main>
 </html>

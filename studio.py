@@ -453,7 +453,12 @@ class TheoryPanel:
             values.update(Source="Convex hull" if info["surface"] == "convex" else "Mesh surface",
                           Connectivity="Adaptive dual" if info["method"] == "adaptive" else "Classical 5/6",
                           Topology="5/6 cage" if cage.classical else "Extended cage")
-            values["Shape fidelity"] = f"Radial error {info['relative_error']:.2%}"
+            if "target_cells" in info:
+                values.update(Source="Alpha shape" if info["surface"] == "alpha" else "Mesh faces",
+                              Connectivity="Surface dual")
+                values["Shape fidelity"] = f"Surface error {info['relative_error']:.2%}"
+            else:
+                values["Shape fidelity"] = f"Radial error {info['relative_error']:.2%}"
             if not topic and info["compatible"]:
                 topic = "Shape fidelity"
         for key, widget in self.metrics.items():
@@ -864,15 +869,16 @@ class Studio:
 
         nodes = field(0, "Target nodes", (), "180")
         method = field(1, "Network", ("Adaptive", "Classical 5/6"), "Adaptive")
-        surface = field(2, "Surface", ("Auto", "Convex hull", "Mesh faces"), "Auto")
+        surface = field(2, "Surface", ("Auto", "Convex hull", "Mesh faces", "Alpha shape"), "Auto")
         chain = None
         if Path(path).suffix.lower() == ".pdb":
             chain = field(3, "Chain (blank = all)", (), "")
         label(dialog, "Choose 20 or even N from 24 to 240. Adaptive allows other ring sizes. "
               "Classical keeps pentagons and hexagons. Both replace the original bonds.",
               13, wraplength=354, justify="left").pack(anchor="w", pady=(12, 6))
-        label(dialog, "Auto uses closed OBJ or VRML faces when present. Otherwise it fits the "
-              "convex hull, filling gaps and dents. PDB uses heavy ATOM sites first.",
+        label(dialog, "Auto follows mesh faces or uses a convex hull for points. "
+              "Use Adaptive for deep bends. For concave point clouds, try Alpha shape. "
+              "PDB uses heavy ATOM sites first.",
               13, color=MUTED, wraplength=354, justify="left").pack(anchor="w")
 
         def fit(event=None):
@@ -880,7 +886,8 @@ class Studio:
                 messagebox.showerror("Target nodes", "Choose 20 or even N from 24 to 240.", parent=dialog)
                 return
             args = (int(nodes.get()), ("adaptive", "classical")[method.current()],
-                    ("auto", "convex", "mesh")[surface.current()], (chain.get().strip() or None) if chain else None)
+                    ("auto", "convex", "mesh", "alpha")[surface.current()],
+                    (chain.get().strip() or None) if chain else None)
             dialog.destroy()
             self.fit_shape(path, *args)
 
@@ -1230,7 +1237,7 @@ def main():
     parser.add_argument("--import-structure", type=Path, help="Import a PDB, XYZ, LAMMPS, OBJ or WRL cage")
     parser.add_argument("--remesh", type=Path, help="Fit a new shell to a shape (default 180 nodes)")
     parser.add_argument("--network", choices=["adaptive", "classical"], help="Remesh topology")
-    parser.add_argument("--surface", choices=["auto", "convex", "mesh"], help="Remesh target")
+    parser.add_argument("--surface", choices=["auto", "convex", "mesh", "alpha"], help="Remesh target")
     parser.add_argument("--chain", help="PDB chain for remeshing (default all)")
     parser.add_argument("--component", help="PDB HET residue, e.g. 60C:A:101")
     parser.add_argument("--scale", choices=["auto", "original", "mp"], help="External coordinate scale")
@@ -1255,7 +1262,8 @@ def main():
                              args.network or "adaptive", args.surface or "auto", args.chain)
             d = cage.import_info
             print(f"{d['sites']} sites · {d['surface']} · {d['method']} · {face_counts(cage)}")
-            print(f"Relative radial error {d['relative_error']:.2%}")
+            metric = "surface" if "target_cells" in d else "radial"
+            print(f"Relative {metric} error {d['relative_error']:.2%}")
             if not d["compatible"]:
                 parser.error("Preview only. Try another resolution or network.")
         except (ValueError, OSError) as exc:
